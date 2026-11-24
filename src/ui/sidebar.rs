@@ -5,25 +5,35 @@ use eframe::egui::{
 
 use super::{
     App,
-    frame::titlebar,
+    close::{Ask, CLOSE_TAB},
+    frame::{controls, titlebar},
     heard::dot,
+    hosts::ADD,
     remembered::flip,
-    style::{BODY, BORDER, DIM, Icon, ROW, SMALL, TOOLBAR, bold, fold, icon_button, search},
+    rows::Target,
+    style::{BODY, Icon, LINE_ROW, SMALL, TOOLBAR, confirm, fold, icon_button, sign, tone},
     toolbar::bar,
 };
-use crate::model::{Action, Session, View};
+use crate::model::{Action, Session, Tab, View};
 
 pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// The least and the most its edge can be dragged to.
 const SIDEBAR_RANGE: [f32; 2] = [180.0, 480.0];
+/// The room its top row takes with the window's buttons in it.
+const TOP: f32 = 228.0;
+/// How tall the row of buttons under its rows is.
+const FOOT: f32 = 36.0;
 
 impl App {
     /// Every server, each with its sessions beneath it, and under each session its tabs.
-    /// It lies on the window's own ground.
+    /// It lies on the window's own ground. Over them are the window's buttons and
+    /// those that are asked for most, and under them the lesser ones.
     pub(super) fn sidebar(&mut self, root_ui: &mut egui::Ui, views: &[View]) {
         let rows = egui::Frame::new().inner_margin(Margin { top: 0, ..Margin::same(8) });
-        // No wider than leaves the terminal half the window, however it was left.
+        // No wider than leaves the terminal half the window, however it was left,
+        // and no narrower than its top row.
         let [least, most] = SIDEBAR_RANGE;
+        let least = if crate::ghostty::look().buttons { least.max(TOP) } else { least };
         let most = (root_ui.available_width() / 2.0).clamp(least, most);
         let width = &mut self.remembered.kept.sidebar_width;
         *width = width.clamp(least, most);
@@ -34,44 +44,91 @@ impl App {
             .frame(egui::Frame::new())
             .show(root_ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // The button that puts the tabs along the top, where the toolbar
-                // has it then, and the way into the palette for the pointer.
+                let view = &views[self.current];
                 let mut top = titlebar(ui, TOOLBAR, 8.0);
+                if crate::ghostty::look().buttons {
+                    top.add_space(2.0);
+                    controls(&mut top);
+                    top.add_space(6.0);
+                }
                 let (tip, toggle) = ("Tabs along the top", "client.sidebar.toggle");
-                self.button(&mut top, &views[self.current], Icon::Sidebar, tip, toggle);
-                top.add_space(2.0);
+                self.button(&mut top, view, Icon::Sidebar, tip, toggle);
                 top.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.button(ui, view, Icon::Plus, "New tab", "client.tab.new");
+                    let palette = "client.palette.toggle";
+                    self.button(ui, view, Icon::Command, "Command palette", palette);
                     self.watch(ui, views);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let palette = "session.switch";
-                        let tip = "Search sessions and tabs";
-                        let field = search(ui, &self.keys.map.shortcut(palette));
-                        if field.on_hover_text(tip).clicked() {
-                            self.todo.push((palette, None));
-                        }
-                    });
                 });
-                let list = egui::ScrollArea::vertical().auto_shrink(false);
+                let stray = self.stray(view);
+                let under = FOOT + 32.0 * stray.iter().flatten().count() as f32;
+                let list = egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .max_height((ui.available_height() - under).max(0.0));
                 list.show(ui, |ui| {
                     rows.show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         if self.activity {
                             return self.agents(ui, views);
                         }
                         for (server, view) in views.iter().enumerate() {
-                            // A rule parts it from the server before. Those with
-                            // nothing under their names stand together without one.
+                            // Room parts it from the server before. Those with
+                            // nothing under their names stand together without it.
                             let bare = |view: &View| view.connected && view.sessions.is_empty();
                             match server.checked_sub(1) {
                                 Some(before) if bare(&views[before]) && bare(view) => {}
-                                Some(_) => rule(ui),
+                                Some(_) => ui.add_space(12.0),
                                 None => {}
                             }
                             self.server(ui, server, view);
                         }
                     });
                 });
+                let [renamed, asked] = stray;
+                if let Some(target) = renamed {
+                    let mut row = bar(ui, 32.0, 8.0);
+                    let size = Vec2::new(row.available_width(), 28.0);
+                    self.renaming(&mut row, &target, self.row(&target), size);
+                }
+                if let Some(target) = asked {
+                    let row = bar(ui, 32.0, 8.0).max_rect();
+                    let asks =
+                        confirm(ui, row.right_center(), self.row(&target).with("over"), CLOSE_TAB);
+                    self.wait(ui, asks.rect, &asks, Ask::Again);
+                    if asks.clicked() {
+                        self.shut(target, view.current_tab().is_some_and(Tab::idle), true);
+                    }
+                }
+                let mut foot = bar(ui, FOOT, 8.0);
+                let tip = "Search sessions and tabs";
+                self.button(&mut foot, view, Icon::Search, tip, "session.switch");
+                foot.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.button(ui, view, Icon::Server, "Add host", ADD);
+                    self.hidden(ui, view);
+                });
             });
+    }
+
+    /// The session on show and its tab have no rows while the sidebar lists
+    /// what is at work instead, or their server is folded away, and nor has a
+    /// tab folded away under its session. The one of them that is being
+    /// renamed then, and the tab if it was asked to close and waits to be
+    /// asked again: each has a row over the sidebar's foot for it.
+    fn stray(&self, view: &View) -> [Option<Target>; 2] {
+        let (server, folded) = (self.current, &self.remembered.kept.folded);
+        let Some(session) = view.session() else {
+            return [None, None];
+        };
+        let away = self.activity || folded.contains(self.servers[server].address());
+        let row = |tab: Option<&Tab>| {
+            let tab = tab.map(|tab| tab.id.clone());
+            Target { server, session: session.id.clone(), tab }
+        };
+        let named = away.then(|| row(None));
+        let tucked = away || self.folded(session);
+        let tabbed = view.current_tab().filter(|_| tucked).map(|tab| row(Some(tab)));
+        let asked = tabbed.clone().filter(|tab| self.closing.waits(self.row(tab)));
+        let renamed = [named, tabbed].into_iter().flatten().find(|target| self.renames(target));
+        [renamed, asked]
     }
 
     /// The sidebar's edge, which drags to make it wider or narrower. It is asked
@@ -86,7 +143,7 @@ impl App {
         let edge = root_ui.interact(grab, egui::Id::unique("sidebar edge"), sense);
         if edge.hovered() || edge.dragged() {
             root_ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            root_ui.painter().vline(x, height, Stroke::new(1.0, DIM));
+            root_ui.painter().vline(x, height, Stroke::new(1.0, tone::dim()));
         }
         // The next drawing holds it to its least and its most.
         if let Some(pointer) = edge.interact_pointer_pos().filter(|_| edge.dragged()) {
@@ -115,7 +172,7 @@ impl App {
                 // On as many as three lines, broken between words. In full under
                 // the pointer, if that was not enough.
                 let font = FontId::proportional(SMALL);
-                let mut status = LayoutJob::simple(view.status.clone(), font, DIM, 0.0);
+                let mut status = LayoutJob::simple(view.status.clone(), font, tone::dim(), 0.0);
                 status.wrap.max_rows = 3;
                 ui.add(egui::Label::new(status).wrap()).on_hover_text(&view.status);
             });
@@ -126,14 +183,12 @@ impl App {
             let shown =
                 server == self.current && view.session().is_some_and(|s| s.id == session.id);
             self.session(ui, server, &view.sessions, index, shown);
-            // A session's one tab is the session's own row. Several are listed
-            // under its name.
-            if session.tabs.len() != 1 && !self.folded(session) {
+            if !self.folded(session) {
                 // The tab on show, if it is one of this session's.
                 let shown = view.selected_tab.as_deref().filter(|_| shown);
-                let size = Vec2::new(ui.available_width(), ROW);
+                let size = Vec2::new(ui.available_width(), LINE_ROW);
                 self.tabs(ui, server, session, shown, size);
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
             let space = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
             sessions.push((&session.id, space));
@@ -156,7 +211,7 @@ impl App {
         let mut create = false;
         let address = self.servers[server].address().to_owned();
         let folded = folds && self.remembered.kept.folded.contains(&address);
-        let mut heading = bar(ui, 32.0, 0.0);
+        let mut heading = bar(ui, 30.0, 0.0);
         let row = heading.max_rect();
         let name = heading.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if view.connected {
@@ -173,12 +228,13 @@ impl App {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(12.0);
+                ui.spacing_mut().item_spacing.x = 7.0;
                 let label = RichText::new(self.servers[server].label());
                 // One with nothing on it steps back.
-                let label = match view.connected && view.sessions.is_empty() {
-                    true => label.font(FontId::proportional(BODY)).color(DIM),
-                    false => label.font(bold(BODY)),
-                };
+                let bare = view.connected && view.sessions.is_empty();
+                sign(ui, machine(&address), if bare { tone::faint() } else { tone::dim() });
+                let ink = if bare { tone::dim() } else { tone::text() };
+                let label = label.font(FontId::proportional(BODY)).color(ink);
                 ui.add(egui::Label::new(label).truncate());
             });
             // Asked after the name, so that the press is not the name's own. The
@@ -197,12 +253,29 @@ impl App {
     }
 }
 
-/// A faint line across the sidebar, as wide as its rows, with the room it
-/// keeps from what it parts.
-fn rule(ui: &mut egui::Ui) {
-    ui.add_space(8.0);
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    let across = line.shrink2(egui::vec2(4.0, 0.0)).x_range();
-    ui.painter().hline(across, line.center().y, Stroke::new(1.0, BORDER));
-    ui.add_space(4.0);
+/// The picture of the machine at an address: this one, one on the same
+/// network, which is known by a bare name, a name of no public domain or a
+/// private address, or one further off.
+pub fn machine(address: &str) -> Icon {
+    if address.starts_with('/') || address.starts_with("unix:") {
+        return Icon::Laptop;
+    }
+    let host = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = host.split(['/', '?']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(six) => six.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let near = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(four)) => {
+            four.is_private() || four.is_loopback() || four.is_link_local()
+        }
+        Ok(std::net::IpAddr::V6(six)) => six.is_loopback() || six.is_unique_local(),
+        Err(_) => {
+            let home = [".local", ".lan", ".home", ".internal", ".home.arpa"];
+            !host.contains('.') || home.iter().any(|end| host.ends_with(end))
+        }
+    };
+    if near { Icon::Monitor } else { Icon::Server }
 }

@@ -1,5 +1,8 @@
 //! The look: a neutral dark palette, a few flat controls, Inter and JetBrains Mono.
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::program::Program;
 use eframe::egui::{
@@ -12,15 +15,13 @@ use eframe::egui::{
 };
 
 /// The window's ground where no terminal lends its own, and a card that has
-/// no terminal to take its ground from.
-const VIEW: Color32 = Color32::from_rgb(0x16, 0x16, 0x19);
-pub const CARD: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0d);
-const POPOVER: Color32 = Color32::from_rgb(0x26, 0x26, 0x2b);
-pub const TEXT: Color32 = Color32::WHITE;
-pub const DIM: Color32 = white(150);
-pub const BORDER: Color32 = white(16);
-/// The line around the window, which has to part it from whatever lies behind.
-pub const EDGE_LINE: Color32 = white(34);
+/// no terminal to take its ground from: for the dark, and for the light of day.
+const VIEW: [Color32; 2] =
+    [Color32::from_rgb(0x16, 0x16, 0x19), Color32::from_rgb(0xe6, 0xe6, 0xe9)];
+const CARD: [Color32; 2] =
+    [Color32::from_rgb(0x0b, 0x0b, 0x0d), Color32::from_rgb(0xf7, 0xf7, 0xf8)];
+const POPOVER: [Color32; 2] =
+    [Color32::from_rgb(0x26, 0x26, 0x2b), Color32::from_rgb(0xfb, 0xfb, 0xfc)];
 /// What marks the one in use: light enough to be a line or a dot on the ground.
 const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x9c, 0xf5);
 /// Darker, to carry white text.
@@ -31,17 +32,72 @@ const AMBER: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x2e);
 const RED: Color32 = Color32::from_rgb(0xf6, 0x61, 0x51);
 /// Something has finished.
 const GREEN: Color32 = Color32::from_rgb(0x57, 0xe3, 0x89);
-/// What is said under a name: fainter than `DIM`.
-const FAINT: Color32 = white(124);
-/// Fills of flat controls: selected, and pressed. Under the pointer one is as
-/// white as `HOVER` says, of 255.
+/// Fills of flat controls under the pointer: as much ink as `HOVER` says, of 255.
 const HOVER: f32 = 18.0;
-pub const ACTIVE: Color32 = white(28);
-pub const PRESSED: Color32 = white(46);
 /// Fills of rows, which lie many together: faint under the pointer, so that the
 /// one selected is plain among them.
 const OVER: f32 = 12.0;
 const SELECTED: f32 = 26.0;
+
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window is light, and what is written on it dark.
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+/// The colours of what is written and drawn on the window's ground, which go
+/// by whether that is dark or light.
+pub mod tone {
+    use super::{CARD, Color32, light};
+
+    /// Translucent ink, for text and fills that sit on any ground.
+    pub fn of(alpha: u8) -> Color32 {
+        match light() {
+            true => Color32::from_black_alpha(alpha),
+            false => Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha),
+        }
+    }
+
+    pub fn text() -> Color32 {
+        match light() {
+            true => Color32::from_rgb(0x1b, 0x1b, 0x1d),
+            false => Color32::WHITE,
+        }
+    }
+
+    pub fn dim() -> Color32 {
+        of(150)
+    }
+
+    /// What is said under a name: fainter than `dim`.
+    pub fn faint() -> Color32 {
+        of(124)
+    }
+
+    pub fn border() -> Color32 {
+        of(16)
+    }
+
+    /// The line around the window, which has to part it from whatever lies behind.
+    pub fn edge_line() -> Color32 {
+        of(34)
+    }
+
+    /// Fills of flat controls: selected, and pressed.
+    pub fn active() -> Color32 {
+        of(28)
+    }
+
+    pub fn pressed() -> Color32 {
+        of(46)
+    }
+
+    pub fn card() -> Color32 {
+        CARD[usize::from(light())]
+    }
+}
+
 /// How long a fill takes to come and to go, and a menu to appear, in seconds.
 pub const EASE: f32 = 0.1;
 /// The fill of what ends programs if pressed. Darker than `RED`, to carry white text.
@@ -68,7 +124,8 @@ impl Tints {
     /// Those of a theme: its blue, green, yellow and red, each where it stands
     /// out from the theme's `ground` as a small dot or a thin line must.
     pub fn themed(ground: Color32, [red, green, yellow, blue]: [Color32; 4]) -> Self {
-        let clear = |theirs: Color32, ours: Color32| match luma(theirs) - luma(ground) >= 80 {
+        let clear = |theirs: Color32, ours: Color32| match (luma(theirs) - luma(ground)).abs() >= 80
+        {
             true => theirs,
             false => ours,
         };
@@ -92,13 +149,21 @@ pub fn tints(ctx: &egui::Context) -> Tints {
 /// window, and what means something in it. The window's ground, which goes by
 /// the terminal too, is given back.
 pub fn theme(ctx: &egui::Context, terminal: Option<(Color32, [Color32; 4])>) -> Color32 {
+    let light = match terminal {
+        Some((back, _)) => luma(back) >= 128,
+        None => crate::ghostty::light(),
+    };
+    let turned = LIGHT.swap(light, Ordering::Relaxed) != light;
     let (ground, popover, tints) = match terminal {
         Some((back, ansi)) => (ground(back), popover(back), Tints::themed(back, ansi)),
-        None => (VIEW, POPOVER, Tints::default()),
+        None => (VIEW[usize::from(light)], POPOVER[usize::from(light)], Tints::default()),
     };
-    if ctx.global_style().visuals.window_fill != popover || self::tints(ctx) != tints {
+    if turned || ctx.global_style().visuals.window_fill != popover || self::tints(ctx) != tints {
         ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, tints));
         ctx.all_styles_mut(|style| {
+            if turned {
+                style.visuals = visuals();
+            }
             style.visuals.window_fill = popover;
             select(&mut style.visuals, tints.accent);
         });
@@ -107,15 +172,11 @@ pub fn theme(ctx: &egui::Context, terminal: Option<(Color32, [Color32; 4])>) -> 
 }
 
 /// What is selected in a field lies on the accent, and is written in a tint of
-/// it light enough to read there. egui outlines the field in use in the same.
+/// it that reads there. egui outlines the field in use in the same.
 fn select(visuals: &mut egui::Visuals, accent: Color32) {
+    let (toward, by) = if light() { (Color32::BLACK, 0.45) } else { (Color32::WHITE, 0.75) };
     visuals.selection.bg_fill = accent.gamma_multiply(0.5);
-    visuals.selection.stroke = Stroke::new(1.0, accent.lerp_to_gamma(Color32::WHITE, 0.75));
-}
-
-/// Translucent white, for text and fills that sit on any ground.
-const fn white(alpha: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+    visuals.selection.stroke = Stroke::new(1.0, accent.lerp_to_gamma(toward, by));
 }
 
 /// How far a fill has come, from none to all of it, that is there while `on`:
@@ -124,13 +185,16 @@ pub fn eased(ui: &egui::Ui, id: egui::Id, on: bool) -> f32 {
     ui.ctx().animate_bool_with_time(id, on, EASE)
 }
 
-pub const TOOLBAR: f32 = 40.0;
+pub const TOOLBAR: f32 = 36.0;
+/// How tall a row of one line is in the sidebar, and the name over such rows.
+pub const LINE_ROW: f32 = 26.0;
+pub const LABEL_ROW: f32 = 22.0;
 /// How tall a row of the sidebar is, which says a line under its name.
 pub const ROW: f32 = 44.0;
 /// How far the middle of each of a row's two lines is from the row's own.
 const LINE: f32 = 9.0;
-pub const BODY: f32 = 13.5;
-pub const SMALL: f32 = 12.0;
+pub const BODY: f32 = 13.0;
+pub const SMALL: f32 = 11.5;
 const RADIUS: u8 = 7;
 /// A card's corners, and the space between two cards and around them all.
 pub const CARD_RADIUS: u8 = 9;
@@ -138,8 +202,12 @@ pub const GUTTER: f32 = 6.0;
 /// The space to each side of the word in a button that asks.
 const PILL: f32 = 8.0;
 pub const SMALL_BUTTON: f32 = 24.0;
+/// The side of a button of the sidebar or the toolbar.
+pub const BUTTON: f32 = 28.0;
+/// How much of its size an icon is drawn at on a small button or a small row.
+const LESSER: f32 = 0.8;
 /// The side of a program's icon: a tile, wider than it is tall, on a square.
-pub const TILE: f32 = 20.0;
+pub const TILE: f32 = 18.0;
 /// And on a row of two lines.
 const LARGE: f32 = 28.0;
 /// The room an icon takes ahead of the name it goes with.
@@ -149,17 +217,21 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// What surrounds a dark terminal is its background, a little lighter, so that
-/// the terminal lies on it as a card of the same hue. The light ink that is
-/// written there would be lost around a light terminal, which gets the plain ground.
+/// What surrounds a terminal is its background, a little darker, so that the
+/// terminal lies on it as a lighter card of the same hue. One too dark to go
+/// under has the ground a little lighter instead.
 fn ground(terminal: Color32) -> Color32 {
-    lifted(terminal, 55).unwrap_or(VIEW)
+    match luma(terminal) {
+        ..24 => lifted(terminal, 55),
+        24..128 => shaded(terminal, 200),
+        _ => shaded(terminal, 70),
+    }
 }
 
 /// What is laid over the window, a menu or a note, is of the same hue again and
 /// lighter than the ground, to stand off it.
 fn popover(terminal: Color32) -> Color32 {
-    lifted(terminal, 115).unwrap_or(POPOVER)
+    lifted(terminal, if luma(terminal) < 128 { 115 } else { 500 })
 }
 
 /// How light a colour is to the eye, of 255.
@@ -168,11 +240,58 @@ fn luma(color: Color32) -> i32 {
     (r * 299 + g * 587 + b * 114) / 1000
 }
 
-/// A dark colour brought so many thousandths of the way to white, and no light one.
-fn lifted(color: Color32, by: u32) -> Option<Color32> {
+/// A colour brought so many thousandths of the way to white, or to black.
+fn lifted(color: Color32, by: u32) -> Color32 {
     let [r, g, b, _] = color.to_array().map(u32::from);
     let lift = |channel: u32| (channel + (255 - channel) * by / 1000) as u8;
-    (luma(color) < 64).then(|| Color32::from_rgb(lift(r), lift(g), lift(b)))
+    Color32::from_rgb(lift(r), lift(g), lift(b))
+}
+
+fn shaded(color: Color32, by: u32) -> Color32 {
+    let [r, g, b, _] = color.to_array().map(u32::from);
+    let shade = |channel: u32| (channel * (1000 - by) / 1000) as u8;
+    Color32::from_rgb(shade(r), shade(g), shade(b))
+}
+
+/// How egui's own things are drawn, on a ground as light as it is now.
+fn visuals() -> egui::Visuals {
+    let mut visuals = if light() { egui::Visuals::light() } else { egui::Visuals::dark() };
+    visuals.panel_fill = Color32::TRANSPARENT;
+    // Light text on a dark ground is drawn heavier than its outlines by
+    // default, which makes a regular weight read as a bold one. This keeps
+    // it nearer what the font's designer drew.
+    if !light() {
+        visuals.text_options.color_transfer_function = FontColorTransferFunction::Gamma(0.72);
+    }
+    visuals.window_fill = POPOVER[usize::from(light())];
+    visuals.window_stroke = Stroke::new(1.0, tone::of(20));
+    visuals.window_corner_radius = 12.into();
+    visuals.menu_corner_radius = 10.into();
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(if light() { 40 } else { 96 }),
+    };
+    visuals.extreme_bg_color = tone::active();
+    select(&mut visuals, ACCENT);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, tone::text());
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tone::border());
+    let states = [
+        (&mut visuals.widgets.inactive, tone::active()),
+        (&mut visuals.widgets.hovered, tone::of(38)),
+        (&mut visuals.widgets.active, tone::pressed()),
+        (&mut visuals.widgets.open, tone::pressed()),
+    ];
+    for (widget, fill) in states {
+        widget.weak_bg_fill = fill;
+        widget.bg_fill = fill;
+        widget.bg_stroke = Stroke::NONE;
+        widget.fg_stroke = Stroke::new(1.0, tone::text());
+        widget.corner_radius = RADIUS.into();
+        widget.expansion = 0.0;
+    }
+    visuals
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -208,41 +327,7 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|style| {
-        style.visuals = egui::Visuals::dark();
-        let visuals = &mut style.visuals;
-        visuals.panel_fill = Color32::TRANSPARENT;
-        // Light text on a dark ground is drawn heavier than its outlines by
-        // default, which makes a regular weight read as a bold one. This keeps
-        // it nearer what the font's designer drew.
-        visuals.text_options.color_transfer_function = FontColorTransferFunction::Gamma(0.72);
-        visuals.window_fill = POPOVER;
-        visuals.window_stroke = Stroke::new(1.0, white(20));
-        visuals.window_corner_radius = 12.into();
-        visuals.menu_corner_radius = 10.into();
-        visuals.popup_shadow = egui::Shadow {
-            offset: [0, 4],
-            blur: 18,
-            spread: 0,
-            color: Color32::from_black_alpha(96),
-        };
-        visuals.extreme_bg_color = ACTIVE;
-        select(visuals, ACCENT);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        let states = [
-            (&mut visuals.widgets.inactive, ACTIVE),
-            (&mut visuals.widgets.hovered, white(38)),
-            (&mut visuals.widgets.active, PRESSED),
-            (&mut visuals.widgets.open, PRESSED),
-        ];
-        for (widget, fill) in states {
-            widget.weak_bg_fill = fill;
-            widget.bg_fill = fill;
-            widget.bg_stroke = Stroke::NONE;
-            widget.fg_stroke = Stroke::new(1.0, TEXT);
-            widget.corner_radius = RADIUS.into();
-            widget.expansion = 0.0;
-        }
+        style.visuals = visuals();
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
         style.spacing.interact_size.y = 34.0;
@@ -284,8 +369,6 @@ pub enum Icon {
     Maximize,
     /// A glass to find things with.
     Search,
-    /// A list of things, each with its mark: what is at work.
-    Agents,
     /// An eye, to look at something from where one is.
     Peek,
     /// A pane over the corner of another: one that floats.
@@ -308,6 +391,12 @@ pub enum Icon {
     Star,
     Gear,
     Thing,
+    /// The machines a host may be: one carried about, one on a desk, and with
+    /// `Server` one far away.
+    Laptop,
+    Monitor,
+    /// The key that opens the palette on a Mac, for the palette.
+    Command,
 }
 
 impl Icon {
@@ -336,30 +425,38 @@ impl Icon {
     }
 
     fn paint(self, painter: &egui::Painter, center: Pos2, color: Color32) {
-        let stroke = Stroke::new(1.5, color);
+        self.draw(painter, center, color, 1.0);
+    }
+
+    /// Drawn so many times its own size.
+    fn draw(self, painter: &egui::Painter, center: Pos2, color: Color32, scale: f32) {
+        let stroke = Stroke::new((1.5 * scale).max(1.2), color);
         let line = |from: [f32; 2], to: [f32; 2]| {
-            painter.line_segment([center + Vec2::from(from), center + Vec2::from(to)], stroke);
+            let ends = [from, to].map(|at| center + Vec2::from(at) * scale);
+            painter.line_segment(ends, stroke);
         };
         // A line through several points, a circle and one filled in, a box
         // with round corners, and part of an oval: so many twenty-fourths of
         // the way round it, clockwise from its right.
         let path = |points: &[[f32; 2]]| {
-            painter.line(points.iter().map(|at| center + Vec2::from(*at)).collect(), stroke);
+            painter
+                .line(points.iter().map(|at| center + Vec2::from(*at) * scale).collect(), stroke);
         };
         let ring = |at: [f32; 2], radius: f32| {
-            painter.circle_stroke(center + Vec2::from(at), radius, stroke);
+            painter.circle_stroke(center + Vec2::from(at) * scale, radius * scale, stroke);
         };
         let dot = |at: [f32; 2], radius: f32| {
-            painter.circle_filled(center + Vec2::from(at), radius, color);
+            painter.circle_filled(center + Vec2::from(at) * scale, radius * scale, color);
         };
         let frame = |at: [f32; 2], size: [f32; 2], radius: f32| {
-            let rect = Rect::from_center_size(center + Vec2::from(at), size.into());
-            painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+            let size = Vec2::from(size) * scale;
+            let rect = Rect::from_center_size(center + Vec2::from(at) * scale, size);
+            painter.rect_stroke(rect, radius * scale, stroke, StrokeKind::Inside);
         };
         let bow = |at: [f32; 2], radii: [f32; 2], part: std::ops::RangeInclusive<i32>| {
             let around = part.map(|step| {
                 let turned = Vec2::angled(step as f32 * std::f32::consts::TAU / 24.0);
-                center + Vec2::from(at) + turned * Vec2::from(radii)
+                center + (Vec2::from(at) + turned * Vec2::from(radii)) * scale
             });
             painter.line(around.collect(), stroke);
         };
@@ -416,16 +513,12 @@ impl Icon {
                 ring([0.0, 0.0], 3.5);
                 line([-5.0, 5.0], [5.0, -5.0]);
             }
-            Icon::Agents => {
-                for row in [-5.0, 0.0, 5.0] {
-                    dot([-5.5, row], 1.5);
-                    line([-1.5, row], [7.0, row]);
-                }
-            }
             Icon::Peek => {
                 // Two lids, each bowed from one corner of the eye to the other.
                 for bowed in [-4.5, 4.5] {
-                    let lid = |at: f32| center + egui::vec2(at, bowed * (1.0 - (at / 7.0).powi(2)));
+                    let lid = |at: f32| {
+                        center + egui::vec2(at, bowed * (1.0 - (at / 7.0).powi(2))) * scale
+                    };
                     painter.line((-7..=7).map(|at| lid(at as f32)).collect(), stroke);
                 }
                 dot([0.0, 0.0], 2.0);
@@ -535,7 +628,7 @@ impl Icon {
             Icon::Star => {
                 let around = (0..=10).map(|step| {
                     let turned = Vec2::angled((step as f32 / 10.0 - 0.25) * std::f32::consts::TAU);
-                    center + turned * if step % 2 == 0 { 7.0 } else { 3.0 }
+                    center + turned * scale * if step % 2 == 0 { 7.0 } else { 3.0 }
                 });
                 painter.line(around.collect(), stroke);
             }
@@ -548,6 +641,25 @@ impl Icon {
                 }
             }
             Icon::Thing => frame([0.0, 0.0], [11.0, 11.0], 3.0),
+            Icon::Laptop => {
+                frame([0.0, -1.5], [13.0, 9.5], 2.0);
+                line([-8.0, 5.5], [8.0, 5.5]);
+            }
+            Icon::Monitor => {
+                frame([0.0, -1.5], [15.0, 10.5], 2.0);
+                line([0.0, 3.75], [0.0, 6.5]);
+                line([-3.5, 6.5], [3.5, 6.5]);
+            }
+            Icon::Command => {
+                for side in [-2.5, 2.5] {
+                    line([side, -4.5], [side, 4.5]);
+                    line([-4.5, side], [4.5, side]);
+                }
+                bow([4.5, 4.5], [2.0, 2.0], -6..=12);
+                bow([-4.5, 4.5], [2.0, 2.0], 0..=18);
+                bow([-4.5, -4.5], [2.0, 2.0], 6..=24);
+                bow([4.5, -4.5], [2.0, 2.0], 12..=30);
+            }
             Icon::Minimize => line([-4.0, 3.5], [4.0, 3.5]),
             Icon::Maximize => frame([0.0, 0.0], [9.0, 9.0], 2.0),
             Icon::Retry => {
@@ -652,12 +764,12 @@ pub fn icon() -> egui::IconData {
 
 /// A flat button that draws its own symbol.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
-    button(ui, 32.0, icon, tip, false)
+    button(ui, BUTTON, icon, tip, false)
 }
 
 /// One that turns something on and off, and shows which it is.
 pub fn toggle(ui: &mut egui::Ui, icon: Icon, tip: &str, on: bool) -> egui::Response {
-    button(ui, 32.0, icon, tip, on)
+    button(ui, BUTTON, icon, tip, on)
 }
 
 /// A lesser one, as small as those of a row.
@@ -665,24 +777,43 @@ pub fn small_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response 
     button(ui, SMALL_BUTTON, icon, tip, false)
 }
 
-fn button(ui: &mut egui::Ui, side: f32, icon: Icon, tip: &str, on: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    if on {
-        ui.painter().rect_filled(rect, RADIUS, ACTIVE);
-    }
-    paint_button(ui, rect, &response, icon);
+/// One of a pane's header, which is always there and so is faint until the
+/// pointer is on it: less so on the pane in use, where `near`.
+pub fn faint_button(ui: &mut egui::Ui, icon: Icon, tip: &str, near: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(SMALL_BUTTON), Sense::click());
+    let ink = match (response.hovered(), near) {
+        (true, _) => tone::dim(),
+        (_, true) => tone::of(84),
+        _ => tone::of(50),
+    };
+    paint_button(ui, rect, &response, icon, ink);
     response.on_hover_text(tip)
 }
 
-fn paint_button(ui: &egui::Ui, rect: Rect, response: &egui::Response, icon: Icon) {
+fn button(ui: &mut egui::Ui, side: f32, icon: Icon, tip: &str, on: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    if on {
+        ui.painter().rect_filled(rect, RADIUS, tone::active());
+    }
+    paint_button(ui, rect, &response, icon, tone::dim());
+    response.on_hover_text(tip)
+}
+
+fn paint_button(ui: &egui::Ui, rect: Rect, response: &egui::Response, icon: Icon, ink: Color32) {
     let lit = eased(ui, response.id.with("over"), response.hovered());
     let fill = match response.is_pointer_button_down_on() {
-        true => PRESSED,
-        false => white((HOVER * lit) as u8),
+        true => tone::pressed(),
+        false => tone::of((HOVER * lit) as u8),
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
-    let color = if ui.is_enabled() { DIM } else { white(56) };
-    icon.paint(ui.painter(), rect.center(), color);
+    let color = if ui.is_enabled() { ink } else { tone::of(56) };
+    icon.draw(ui.painter(), rect.center(), color, LESSER);
+}
+
+/// A picture ahead of a name on a row of the sidebar, in the room it takes.
+pub fn sign(ui: &mut egui::Ui, icon: Icon, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    icon.draw(ui.painter(), rect.center(), ink, LESSER);
 }
 
 /// One of the window's own buttons: round, and always there to be seen.
@@ -690,11 +821,11 @@ pub fn round_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response 
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(SMALL_BUTTON), Sense::click());
     let lit = eased(ui, response.id.with("over"), response.hovered());
     let fill = match response.is_pointer_button_down_on() {
-        true => PRESSED,
-        false => white((20.0 + HOVER * lit) as u8),
+        true => tone::pressed(),
+        false => tone::of((20.0 + HOVER * lit) as u8),
     };
     ui.painter().circle_filled(rect.center(), SMALL_BUTTON / 2.0, fill);
-    icon.paint(ui.painter(), rect.center(), white(205));
+    icon.paint(ui.painter(), rect.center(), tone::of(205));
     response.on_hover_text(tip)
 }
 
@@ -713,14 +844,9 @@ pub fn fitted(
 
 /// The word that a button asks with, and how wide that makes the button.
 fn asks(ui: &egui::Ui, word: &str) -> (Arc<egui::Galley>, f32) {
-    let word = ui.painter().layout_no_wrap(word.to_owned(), bold(SMALL), TEXT);
+    let word = ui.painter().layout_no_wrap(word.to_owned(), bold(SMALL), Color32::WHITE);
     let width = word.size().x + 2.0 * PILL;
     (word, width)
-}
-
-/// How wide the button is that asks with `word`.
-pub fn confirm_width(ui: &egui::Ui, word: &str) -> f32 {
-    asks(ui, word).1
 }
 
 /// A button that asks to be pressed, to close what a press before it would not,
@@ -731,7 +857,7 @@ pub fn confirm(ui: &egui::Ui, edge: Pos2, id: egui::Id, word: &str) -> egui::Res
     let rect = Rect::from_min_size(edge - egui::vec2(size.x, size.y / 2.0), size);
     let response = ui.interact(rect, id, Sense::click());
     ui.painter().rect_filled(rect, RADIUS, DANGER);
-    ui.painter().galley(rect.center() - word.size() / 2.0, word, TEXT);
+    ui.painter().galley(rect.center() - word.size() / 2.0, word, Color32::WHITE);
     response
 }
 
@@ -801,21 +927,27 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
     let chosen = eased(ui, response.id.with("selected"), item.selected);
     let fill = match item.danger {
         true => DANGER,
-        false => white((SELECTED * chosen).max(OVER * lit) as u8),
+        false => tone::of((SELECTED * chosen).max(OVER * lit) as u8),
     };
     let color = match (item.selected || over || item.danger, item.caption) {
-        (true, _) => TEXT,
-        (_, true) => DIM,
-        _ => white(190),
+        _ if item.danger => Color32::WHITE,
+        (true, _) => tone::text(),
+        (_, true) => tone::faint(),
+        _ => tone::of(190),
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
+    if !item.danger {
+        let line = Stroke::new(1.0, tone::of((22.0 * chosen) as u8));
+        ui.painter().rect_stroke(rect, RADIUS, line, StrokeKind::Inside);
+    }
     // The height its name is at: the row's middle, or above it for a second line.
     let lift = if item.under.is_empty() { 0.0 } else { LINE };
     let mid = rect.center().y - lift;
     // Room at the trailing edge is the label's to lose, so that it never moves.
     let word = item.word.map(|word| {
         // In the colour of the mark it goes with, where there is one.
-        let (font, color) = (FontId::proportional(SMALL), item.mark.map_or(DIM, |mark| mark.1));
+        let (font, color) =
+            (FontId::proportional(SMALL), item.mark.map_or(tone::dim(), |mark| mark.1));
         ui.painter().layout_no_wrap(word.to_owned(), font, color)
     });
     let keys = caps(ui, item.keys.unwrap_or_default());
@@ -843,7 +975,7 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
     let lead = if item.icon.is_some() || item.sign.is_some() { side + 8.0 } else { 0.0 };
     // A name too long for its row ends in an ellipsis.
     let font = match (item.caption, item.strong) {
-        (true, _) => bold(SMALL),
+        (true, _) => FontId::proportional(SMALL),
         (_, true) => bold(BODY),
         _ => FontId::proportional(BODY),
     };
@@ -854,20 +986,21 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
     let place = place.translate(egui::vec2(0.0, -lift));
     if let Some(program) = item.icon {
         let left = egui::pos2(place.left(), rect.center().y);
-        let ink = if item.selected { tints(ui.ctx()).accent } else { DIM };
+        let ink = if item.selected { tints(ui.ctx()).accent } else { tone::dim() };
         let dot = item.mark.filter(|_| docked).map(|(_, color)| color);
         badge(ui.painter(), program, item.behind, left, side, ink, dot);
     } else if let Some(sign) = item.sign {
         let middle = egui::pos2(place.left() + side / 2.0, rect.center().y);
-        sign.paint(ui.painter(), middle, if item.selected { TEXT } else { DIM });
+        let ink = if item.selected { tone::text() } else { tone::dim() };
+        sign.draw(ui.painter(), middle, ink, LESSER);
     }
     let name = place.min + egui::vec2(lead, 0.0);
     // The second line starts under the name and has the row to its far edge.
     let under = (!item.under.is_empty()).then(|| {
         let font = FontId::proportional(SMALL);
-        let under = fitted(ui, item.under, font, FAINT, rect.right() - 12.0 - name.x);
+        let under = fitted(ui, item.under, font, tone::faint(), rect.right() - 12.0 - name.x);
         let at = egui::pos2(name.x, rect.center().y + LINE - under.size().y / 2.0);
-        ui.painter().galley(at, under.clone(), FAINT);
+        ui.painter().galley(at, under.clone(), tone::faint());
         under
     });
     let low = under.is_some_and(|under| under.elided);
@@ -883,7 +1016,7 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
             // By a name of its own: a row's tooltip goes by the row's and a number.
             let id = response.id.with(("button", index));
             let button_response = ui.interact(button, id, Sense::click());
-            paint_button(ui, button, &button_response, *icon);
+            paint_button(ui, button, &button_response, *icon, tone::dim());
             if button_response.on_hover_text(*tip).clicked() {
                 pressed = Some(index);
             }
@@ -892,12 +1025,12 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
     } else {
         let mut center = egui::pos2(rect.right() - 16.0, mid);
         if item.menu {
-            Icon::Down.paint(ui.painter(), center, DIM);
+            Icon::Down.paint(ui.painter(), center, tone::dim());
             center.x -= 14.0;
         }
         if let Some(word) = word {
             let corner = egui::pos2(rect.right() - 12.0, mid) - word.size() * egui::vec2(1.0, 0.5);
-            ui.painter().galley(corner, word, TEXT);
+            ui.painter().galley(corner, word, tone::text());
         } else if let Some((mark, color)) = aside {
             mark.paint(ui.painter(), center, color);
         }
@@ -930,7 +1063,7 @@ fn caps(ui: &egui::Ui, keys: &str) -> Vec<Arc<egui::Galley>> {
         names.push("+");
     }
     let font = FontId::proportional(11.0);
-    let key = |key: &str| ui.painter().layout_no_wrap(key.to_owned(), font.clone(), white(205));
+    let key = |key: &str| ui.painter().layout_no_wrap(key.to_owned(), font.clone(), tone::of(205));
     names.into_iter().map(key).collect()
 }
 
@@ -949,8 +1082,8 @@ fn paint_caps(ui: &egui::Ui, keys: Vec<Arc<egui::Galley>>, mut right: Pos2) {
     for name in keys.into_iter().rev() {
         let size = cap(&name);
         let key = Rect::from_min_size(right - egui::vec2(size.x, 9.0), size);
-        ui.painter().rect_filled(key, 5, white(22));
-        ui.painter().galley(key.center() - name.size() / 2.0, name, TEXT);
+        ui.painter().rect_filled(key, 5, tone::of(22));
+        ui.painter().galley(key.center() - name.size() / 2.0, name, tone::text());
         right.x -= size.x + 4.0;
     }
 }
@@ -965,7 +1098,7 @@ pub fn hint(ui: &mut egui::Ui, keys: &str, title: &str) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     paint_caps(ui, keys, rect.left_center() + egui::vec2(wide - 4.0, 0.0));
     let at = rect.left_center() + egui::vec2(wide + 4.0, -title.size().y / 2.0);
-    ui.painter().galley(at, title, TEXT);
+    ui.painter().galley(at, title, tone::text());
 }
 
 /// How wide a [`hint`] of these `keys` and this `title` is.
@@ -975,7 +1108,7 @@ pub fn hint_width(ui: &egui::Ui, keys: &str, title: &str) -> f32 {
 
 /// What a hint says a key does, laid out as it is shown.
 fn hint_title(ui: &egui::Ui, title: &str) -> Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(BODY), TEXT)
+    ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(BODY), tone::text())
 }
 
 /// The mark in the margin of a row that heads others, which fold away under
@@ -989,7 +1122,7 @@ pub fn fold(ui: &egui::Ui, row: Rect, folded: bool) {
             false => [[-3.0, -1.5], [0.0, 1.5], [3.0, -1.5]],
         };
         let points = points.map(|point| at + Vec2::from(point));
-        ui.painter().line(points.to_vec(), Stroke::new(1.5, DIM));
+        ui.painter().line(points.to_vec(), Stroke::new(1.5, tone::dim()));
     }
 }
 
@@ -1000,14 +1133,14 @@ pub fn tick(ui: &egui::Ui, row: Rect, chosen: bool) {
     let (fill, edge) = if chosen {
         (tints(ui.ctx()).accent, Color32::TRANSPARENT)
     } else {
-        (Color32::TRANSPARENT, FAINT)
+        (Color32::TRANSPARENT, tone::faint())
     };
     let square = Rect::from_center_size(center, Vec2::splat(14.0));
     ui.painter().rect(square, 4, fill, Stroke::new(1.5, edge), StrokeKind::Inside);
     if chosen {
         let points =
             [[-3.5, 0.0], [-1.0, 2.5], [3.5, -2.5]].map(|point| center + Vec2::from(point));
-        ui.painter().line(points.to_vec(), Stroke::new(1.5, CARD));
+        ui.painter().line(points.to_vec(), Stroke::new(1.5, tone::card()));
     }
 }
 
@@ -1017,29 +1150,9 @@ pub fn caption(ui: &mut egui::Ui, words: egui::RichText) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.add(egui::Label::new(words.color(DIM)).selectable(false));
+        ui.add(egui::Label::new(words.color(tone::dim())).selectable(false));
     });
     ui.add_space(2.0);
-}
-
-/// What opens the palette, for the pointer: as wide as the room there is, it
-/// says what it is for, and the keys that do the same where they fit.
-pub fn search(ui: &mut egui::Ui, keys: &str) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), 28.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let lit = eased(ui, response.id.with("over"), response.hovered());
-    ui.painter().rect_filled(rect, RADIUS, white((OVER + OVER * lit) as u8));
-    let left = rect.left_center();
-    Icon::Search.paint(ui.painter(), left + egui::vec2(16.0, 0.0), DIM);
-    let font = FontId::proportional(BODY);
-    let word = ui.painter().layout_no_wrap("Search".to_owned(), font, DIM);
-    let keys = caps(ui, keys);
-    if 32.0 + word.size().x + 12.0 + caps_width(&keys) <= rect.width() {
-        paint_caps(ui, keys, rect.right_center() - egui::vec2(5.0, 0.0));
-    }
-    let at = left + egui::vec2(32.0, -word.size().y / 2.0);
-    ui.painter().galley(at, word, DIM);
-    response
 }
 
 /// An entry of a menu: a row as wide as the menu, with the keys that do the same
@@ -1051,7 +1164,8 @@ pub fn entry(ui: &mut egui::Ui, enabled: bool, row: Item<'_>) -> egui::Response 
 
 /// The one prominent action of a page or dialog.
 pub fn suggested(label: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(label).font(bold(BODY)).color(TEXT)).fill(ACCENT_FILL)
+    egui::Button::new(egui::RichText::new(label).font(bold(BODY)).color(Color32::WHITE))
+        .fill(ACCENT_FILL)
 }
 
 #[cfg(test)]

@@ -1,21 +1,15 @@
-//! The row along the top that holds the tabs when there is no sidebar, and
-//! the buttons both share.
-use eframe::egui::{self, Align, FontId, Layout, Rect, Sense, UiBuilder, Vec2};
+//! The row along the top that holds the tabs when there is no sidebar.
+use eframe::egui::{self, Align, Layout, Sense, UiBuilder, Vec2};
 
 use super::{
     App,
-    close::{Ask, CLOSE_TAB},
     commands::title,
     floats,
     frame::{controls, titlebar},
     heard::{dot, worn},
-    rows::Target,
-    style::{
-        BODY, DIM, Icon, Item, TEXT, TOOLBAR, bold, confirm, confirm_width, fitted, icon_button,
-        item,
-    },
+    style::{Icon, Item, TOOLBAR, icon_button, item},
 };
-use crate::model::{Action, Tab, View};
+use crate::model::{Action, View};
 
 impl App {
     /// The buttons that make another terminal: in a tab of its own, beside the
@@ -102,92 +96,6 @@ impl App {
                         self.tabs(ui, self.current, session, shown, size);
                     });
                 self.makers(ui, view);
-            });
-        });
-    }
-
-    /// With the sidebar, the row over the terminals holds the buttons the
-    /// sidebar has no room for, and says where the window is: the server, if it
-    /// is not home, the session, its tab, and what is at the keyboard in it.
-    /// The sidebar's rows say the same in less room, and cut short. While the
-    /// sidebar lists what is at work instead, or the session's server is folded
-    /// away, the session and its tab have no rows, and nor has a tab folded away
-    /// under its session: the field that renames either is then here, in place
-    /// of its name, and so is the asking again of a tab asked to close.
-    pub(super) fn header(&mut self, ui: &mut egui::Ui, view: &View) {
-        let mut bar = titlebar(ui, TOOLBAR, 8.0);
-        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            controls(ui);
-            ui.add_space(8.0);
-            self.hidden(ui, view);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                self.makers(ui, view);
-                let (session, tab) = (view.session(), view.current_tab());
-                let focused = self.focused.as_deref().and_then(|id| view.pane(id));
-                let title = focused.map(|pane| pane.title.as_str());
-                let plain = FontId::proportional(BODY);
-                // The session and its tab, as the sidebar's rows go by, while it
-                // has none of them.
-                let (server, folded) = (self.current, &self.remembered.kept.folded);
-                let away = self.activity || folded.contains(self.servers[server].address());
-                let row = |tab: Option<&Tab>| {
-                    let (session, tab) = (session?.id.clone(), tab.map(|tab| tab.id.clone()));
-                    Some(Target { server, session, tab })
-                };
-                let named = row(None).filter(|_| away);
-                let tucked = away || session.is_some_and(|session| self.folded(session));
-                let tabbed = tab.and_then(|tab| row(Some(tab))).filter(|_| tucked);
-                // The tab was asked to close, and asks again after the names, on
-                // a button so wide.
-                let asked = tabbed.clone().filter(|tab| self.closing.waits(self.row(tab)));
-                let asked = asked.map(|tab| (tab, confirm_width(ui, CLOSE_TAB)));
-                let mut room = ui.available_rect_before_wrap();
-                if let Some((_, width)) = asked {
-                    room.max.x -= width + 10.0;
-                }
-                let host = (server > 0).then(|| self.servers[server].label().to_owned());
-                let names = [
-                    (host.as_deref(), &plain, DIM, None),
-                    (session.map(|session| session.name.as_str()), &bold(BODY), TEXT, named),
-                    (tab.map(Tab::name), &plain, DIM, tabbed),
-                    // A tab that was given a name has this to add.
-                    (title.filter(|title| Some(*title) != tab.map(Tab::name)), &plain, DIM, None),
-                ];
-                // They are drawn, not laid out: nothing of them takes the pointer
-                // from the handle they lie on. But one being renamed gives its
-                // place to the field for it.
-                let mut at = room.left_center() + egui::vec2(8.0, 0.0);
-                for (name, font, color, target) in names {
-                    let left = room.right() - 4.0 - at.x;
-                    let Some(name) = name.filter(|_| left > 24.0) else {
-                        continue;
-                    };
-                    let size = match target.filter(|target| self.renames(target)) {
-                        Some(target) => {
-                            let size = Vec2::new(left.min(260.0), 28.0);
-                            let field =
-                                Rect::from_min_size(at - egui::vec2(0.0, size.y / 2.0), size);
-                            let mut within = ui.new_child(UiBuilder::new().max_rect(field));
-                            self.renaming(&mut within, &target, self.row(&target), size);
-                            size
-                        }
-                        None => {
-                            let name = fitted(ui, name, font.clone(), color, left);
-                            let size = name.size();
-                            ui.painter().galley(at - egui::vec2(0.0, size.y / 2.0), name, color);
-                            size
-                        }
-                    };
-                    at.x += size.x + 10.0;
-                }
-                if let Some((target, width)) = asked {
-                    let (edge, id) = (at + egui::vec2(width, 0.0), self.row(&target));
-                    let asks = confirm(ui, edge, id.with("over"), CLOSE_TAB);
-                    self.wait(ui, asks.rect, &asks, Ask::Again);
-                    if asks.clicked() {
-                        self.shut(target, tab.is_some_and(Tab::idle), true);
-                    }
-                }
             });
         });
     }

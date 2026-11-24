@@ -22,7 +22,7 @@ use libghostty_vt::{
     screen::{CellContentTag, CellWide, Screen},
     snapshot,
     style::{Style, StyleColor},
-    terminal::{CompressionActivity, CompressionMode, CompressionResult},
+    terminal::{CompressionActivity, CompressionMode, CompressionResult, CursorStyle},
 };
 use serde_json::Value;
 use std::{
@@ -464,6 +464,12 @@ fn configure(terminal: &mut Terminal) -> Result<()> {
     // A cursor its program has asked nothing of blinks, as Ghostty's does. The
     // snapshot says whether one was asked for, and one that was is left as it is.
     terminal.set_default_cursor_blink(Some(true))?;
+    terminal.set_default_cursor_style(crate::ghostty::look().cursor.map(|shape| match shape {
+        CursorShape::Block => CursorStyle::Block,
+        CursorShape::Bar => CursorStyle::Bar,
+        CursorShape::Underline => CursorStyle::Underline,
+        CursorShape::Hollow => CursorStyle::BlockHollow,
+    }))?;
     Ok(())
 }
 

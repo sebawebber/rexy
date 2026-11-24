@@ -16,8 +16,8 @@ use super::{
     render::{Grid, rgb},
     rows::{Carried, Target},
     style::{
-        BODY, BORDER, CARD, CARD_RADIUS, DIM, ICON, Icon, Item, SMALL, SMALL_BUTTON, TEXT, TILE,
-        badge, confirm, eased, entry, fitted, small_button, tints,
+        BODY, CARD_RADIUS, ICON, Icon, Item, SMALL, SMALL_BUTTON, TILE, badge, confirm, eased,
+        entry, faint_button, fitted, tone,
     },
 };
 use crate::{
@@ -28,6 +28,8 @@ use crate::{
 };
 
 pub(super) const PANE_HEADER: f32 = 28.0;
+/// How wide a pane's header is before it has the buttons that make another.
+const MAKERS: f32 = 260.0;
 /// How far toward its background a pane goes that is not the one typed in, and
 /// one that shows a last screen.
 const AWAY: f32 = 0.2;
@@ -47,28 +49,28 @@ pub(super) fn heading(
     let said = dot(ui.ctx(), pane.activity).map(|(_, color)| color);
     if !word.is_empty() {
         let (edge, font) = (room.right_center(), FontId::proportional(SMALL));
-        let color = said.unwrap_or(DIM);
+        let color = said.unwrap_or(tone::dim());
         let word = ui.painter().text(edge, Align2::RIGHT_CENTER, word, font, color);
         room.max.x = word.left() - 8.0;
     }
     // A title too long for the room left ends in an ellipsis.
     let lead = room.left_center() + egui::vec2(8.0, 0.0);
-    badge(ui.painter(), pane.program, &[], lead, TILE, DIM, said);
+    badge(ui.painter(), pane.program, &[], lead, TILE, tone::dim(), said);
     let font = FontId::proportional(SMALL);
     let title = fitted(ui, title, font, ink, room.width() - 16.0 - ICON);
     let corner = lead + egui::vec2(ICON, -title.size().y / 2.0);
     ui.painter().galley(corner, title, ink);
 }
 
-/// The two buttons of a pane's header, which go at the far end of its `bar`
-/// from there inward: what they are put in, and the room they leave for what
-/// heads the pane.
-pub(super) fn buttons(ui: &mut egui::Ui, bar: Rect) -> (egui::Ui, Rect) {
+/// The buttons of a pane's header, so many of them, which go at the far end of
+/// its `bar` from there inward: what they are put in, and the room they leave
+/// for what heads the pane.
+pub(super) fn buttons(ui: &mut egui::Ui, bar: Rect, many: usize) -> (egui::Ui, Rect) {
     let mut room = bar.shrink2(egui::vec2(4.0, 0.0));
     let layout = Layout::right_to_left(Align::Center);
     let mut buttons = ui.new_child(UiBuilder::new().max_rect(room).layout(layout));
     buttons.spacing_mut().item_spacing.x = 0.0;
-    room.max.x -= 2.0 * SMALL_BUTTON + 4.0;
+    room.max.x -= many as f32 * SMALL_BUTTON + 4.0;
     (buttons, room)
 }
 
@@ -104,7 +106,7 @@ impl App {
         over: bool,
     ) {
         let frame = pane.frame.as_ref();
-        let card = frame.map_or(CARD, |frame| rgb(frame.bg));
+        let card = frame.map_or(tone::card(), |frame| rgb(frame.bg));
         ui.painter().rect_filled(rect, CARD_RADIUS, card);
         // One that has only begun to come in has room for nothing yet.
         if rect != rest && rect.width().min(rect.height()) < 48.0 {
@@ -160,31 +162,39 @@ impl App {
                 let layer = egui::LayerId::new(egui::Order::Tooltip, id);
                 let painter = ui.ctx().layer_painter(layer);
                 let font = FontId::proportional(SMALL);
-                let title = painter.layout_no_wrap(pane.title.clone(), font, TEXT);
+                let title = painter.layout_no_wrap(pane.title.clone(), font, tone::text());
                 let pad = egui::vec2(8.0, 5.0);
                 let pill =
                     Rect::from_min_size(at + egui::vec2(12.0, 12.0), title.size() + 2.0 * pad);
                 painter.rect_filled(pill, 6, ui.visuals().window_fill);
-                painter.rect_stroke(pill, 6, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                painter.galley(pill.min + pad, title, TEXT);
+                painter.rect_stroke(pill, 6, Stroke::new(1.0, tone::border()), StrokeKind::Inside);
+                painter.galley(pill.min + pad, title, tone::text());
             }
-            let (mut buttons, header) = buttons(ui, bar);
-            // Its buttons show on the pane with the keyboard, and under the
-            // pointer. The way back from a pane that fills the tab shows always.
-            let offered = over || active;
-            if !offered || ask == Ask::Again {
+            // Its buttons are always there, and faint: less so on the pane with
+            // the keyboard, and under the pointer. One wide enough has those
+            // that make another pane as well.
+            let makes = bar.width() >= MAKERS && !tab.zoomed;
+            let (mut buttons, header) = buttons(ui, bar, if makes { 5 } else { 2 });
+            let near = over || active;
+            if ask == Ask::Again {
                 buttons.add_space(SMALL_BUTTON);
             } else {
                 let tip = self.keys.map.tip(title("pane.close"), "pane.close");
-                close = small_button(&mut buttons, Icon::Close, &tip).clicked();
+                close = faint_button(&mut buttons, Icon::Close, &tip, near).clicked();
             }
-            if offered || tab.zoomed {
-                let tip = self.keys.map.tip(zoom, "pane.zoom");
-                if small_button(&mut buttons, zoom_icon, &tip).clicked() {
-                    self.todo.push(("pane.zoom", Some(pane.id.clone())));
+            let more = [
+                (zoom_icon, zoom, "pane.zoom"),
+                (Icon::Float, title(floats::FLOAT), floats::FLOAT),
+                (Icon::SplitDown, title("pane.split.down"), "pane.split.down"),
+                (Icon::SplitRight, title("pane.split.right"), "pane.split.right"),
+            ];
+            for (icon, label, name) in more.into_iter().take(if makes { 4 } else { 1 }) {
+                let tip = self.keys.map.tip(label, name);
+                if faint_button(&mut buttons, icon, &tip, near).clicked() {
+                    self.todo.push((name, Some(pane.id.clone())));
                 }
             }
-            let color = if active { TEXT } else { DIM };
+            let color = if active { tone::text() } else { tone::dim() };
             heading(ui, header, pane, &pane.title, color, &pane.word().unwrap_or_default());
         }
         let state = self.panes.entry(pane.id.clone()).or_default();
@@ -359,7 +369,7 @@ impl App {
             scroll = scrollbar(ui, id, frame, edge).or(scroll);
             if frame.scroll_offset > 0 {
                 let font = FontId::proportional(SMALL);
-                let said = ui.painter().layout_no_wrap("Scrolled back".into(), font, TEXT);
+                let said = ui.painter().layout_no_wrap("Scrolled back".into(), font, tone::text());
                 let size = said.size() + egui::vec2(20.0, 10.0);
                 let pill = Rect::from_min_size(grid.rect.right_bottom() - size, size);
                 let id = ui.scope_id().with(("scrolled", &pane.id));
@@ -371,7 +381,7 @@ impl App {
                     scroll = Some(Scroll::Bottom);
                 }
                 ui.painter().rect_filled(pill, size.y / 2.0, ui.visuals().window_fill);
-                ui.painter().galley(pill.min + egui::vec2(10.0, 5.0), said, TEXT);
+                ui.painter().galley(pill.min + egui::vec2(10.0, 5.0), said, tone::text());
             }
             if active && response.has_focus() {
                 compose(ui, grid, frame, &self.keyboard.preedit);
@@ -393,11 +403,11 @@ impl App {
             // with the one terminal: it is said over its last screen.
             if !live && view.connected {
                 let font = FontId::proportional(SMALL);
-                let said = fitted(ui, &pane.status, font, TEXT, grid.rect.width() - 20.0);
+                let said = fitted(ui, &pane.status, font, tone::text(), grid.rect.width() - 20.0);
                 let size = said.size() + egui::vec2(20.0, 10.0);
                 let pill = Rect::from_min_size(grid.rect.min, size);
                 ui.painter().rect_filled(pill, size.y / 2.0, ui.visuals().window_fill);
-                ui.painter().galley(pill.min + egui::vec2(10.0, 5.0), said, TEXT);
+                ui.painter().galley(pill.min + egui::vec2(10.0, 5.0), said, tone::text());
             }
         } else {
             ui.painter().text(
@@ -405,14 +415,14 @@ impl App {
                 Align2::CENTER_CENTER,
                 &pane.status,
                 FontId::proportional(BODY),
-                DIM,
+                tone::dim(),
             );
         }
-        // A line around the card: faint, or in the colour of the one in use where
-        // there are several to tell it from.
+        // A line around the card: faint, and a little less so on the one in use
+        // where there are several to tell it from.
         let own = egui::Id::unique(("own", &pane.id));
         let own = eased(ui, own, active && tab.split());
-        let line = Stroke::new(1.0, BORDER.lerp_to_gamma(tints(ui.ctx()).accent, own));
+        let line = Stroke::new(1.0, tone::border().lerp_to_gamma(tone::of(34), own));
         ui.painter().rect_stroke(rect, CARD_RADIUS, line, StrokeKind::Inside);
         if !tracking {
             asking(&response, 270.0, |ui| {
@@ -562,10 +572,10 @@ fn compose(ui: &egui::Ui, grid: Grid, frame: &Frame, preedit: &str) {
         let galley = ui.painter().layout_no_wrap(
             preedit.to_owned(),
             FontId::monospace(grid.font_size),
-            TEXT,
+            tone::text(),
         );
         let background = Rect::from_min_size(cursor.min, galley.size()).expand(3.0);
         ui.painter().rect_filled(background, 4, ui.visuals().window_fill);
-        ui.painter().galley(cursor.min, galley, TEXT);
+        ui.painter().galley(cursor.min, galley, tone::text());
     }
 }
