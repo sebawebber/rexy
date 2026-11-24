@@ -206,6 +206,9 @@ pub const SMALL_BUTTON: f32 = 24.0;
 pub const BUTTON: f32 = 28.0;
 /// How much of its size an icon is drawn at on a small button or a small row.
 const LESSER: f32 = 0.8;
+/// The least weight of an icon's lines, but for a pane's header, where they
+/// are finer.
+const WEIGHT: f32 = 1.2;
 /// The side of a program's icon: a tile, wider than it is tall, on a square.
 pub const TILE: f32 = 18.0;
 /// And on a row of two lines.
@@ -430,7 +433,12 @@ impl Icon {
 
     /// Drawn so many times its own size.
     fn draw(self, painter: &egui::Painter, center: Pos2, color: Color32, scale: f32) {
-        let stroke = Stroke::new((1.5 * scale).max(1.2), color);
+        self.lined(painter, center, Stroke::new((1.5 * scale).max(WEIGHT), color), scale);
+    }
+
+    /// Drawn so many times its own size, in lines of some weight.
+    fn lined(self, painter: &egui::Painter, center: Pos2, stroke: Stroke, scale: f32) {
+        let color = stroke.color;
         let line = |from: [f32; 2], to: [f32; 2]| {
             let ends = [from, to].map(|at| center + Vec2::from(at) * scale);
             painter.line_segment(ends, stroke);
@@ -478,24 +486,37 @@ impl Icon {
                 window();
                 line([-7.0, 0.0], [7.0, 0.0]);
             }
+            // The one behind shows where the one over its corner leaves it.
             Icon::Float => {
-                window();
-                frame([0.0, 0.0], [8.0, 6.0], 1.5);
+                let (size, radius) = ([12.5, 10.0], 2.5);
+                frame([1.75, 1.75], size, radius);
+                let over = center + egui::vec2(-4.5, -3.25) * scale;
+                let left = Rect::everything_left_of(over.x);
+                let above = Rect::everything_above(over.y).with_min_x(over.x);
+                for shows in [left, above] {
+                    let shows = shows.intersect(painter.clip_rect());
+                    let rect = Rect::from_center_size(
+                        center + egui::vec2(-1.75, -1.75) * scale,
+                        Vec2::from(size) * scale,
+                    );
+                    let behind = painter.with_clip_rect(shows);
+                    behind.rect_stroke(rect, radius * scale, stroke, StrokeKind::Inside);
+                }
             }
             Icon::Close => {
                 line([-4.0, -4.0], [4.0, 4.0]);
                 line([-4.0, 4.0], [4.0, -4.0]);
             }
-            // Two corners, drawn apart or drawn together.
+            // An arrow each way along one slant, out to two corners or in from them.
             Icon::Zoom | Icon::Restore => {
-                let (corner, arm) = match self {
-                    Icon::Zoom => (5.0, -4.0),
-                    _ => (2.5, 4.0),
+                let (tip, arm, tail) = match self {
+                    Icon::Zoom => (5.5, -4.5, 0.0),
+                    _ => (1.5, 4.5, 6.5),
                 };
                 for side in [1.0, -1.0] {
-                    let (x, y) = (side * corner, -side * corner);
-                    line([x, y], [x + side * arm, y]);
-                    line([x, y], [x, y - side * arm]);
+                    let (x, y) = (side * tip, side * tip);
+                    line([x, y], [side * tail, side * tail]);
+                    path(&[[x + side * arm, y], [x, y], [x, y + side * arm]]);
                 }
             }
             // One window, and the edges of another that shows from behind it.
@@ -786,7 +807,7 @@ pub fn faint_button(ui: &mut egui::Ui, icon: Icon, tip: &str, near: bool) -> egu
         (_, true) => tone::of(84),
         _ => tone::of(50),
     };
-    paint_button(ui, rect, &response, icon, ink);
+    paint_button(ui, rect, &response, icon, Stroke::new(1.0, ink));
     response.on_hover_text(tip)
 }
 
@@ -795,19 +816,19 @@ fn button(ui: &mut egui::Ui, side: f32, icon: Icon, tip: &str, on: bool) -> egui
     if on {
         ui.painter().rect_filled(rect, RADIUS, tone::active());
     }
-    paint_button(ui, rect, &response, icon, tone::dim());
+    paint_button(ui, rect, &response, icon, Stroke::new(WEIGHT, tone::dim()));
     response.on_hover_text(tip)
 }
 
-fn paint_button(ui: &egui::Ui, rect: Rect, response: &egui::Response, icon: Icon, ink: Color32) {
+fn paint_button(ui: &egui::Ui, rect: Rect, response: &egui::Response, icon: Icon, ink: Stroke) {
     let lit = eased(ui, response.id.with("over"), response.hovered());
     let fill = match response.is_pointer_button_down_on() {
         true => tone::pressed(),
         false => tone::of((HOVER * lit) as u8),
     };
     ui.painter().rect_filled(rect, RADIUS, fill);
-    let color = if ui.is_enabled() { ink } else { tone::of(56) };
-    icon.draw(ui.painter(), rect.center(), color, LESSER);
+    let color = if ui.is_enabled() { ink.color } else { tone::of(56) };
+    icon.lined(ui.painter(), rect.center(), Stroke::new(ink.width, color), LESSER);
 }
 
 /// A picture ahead of a name on a row of the sidebar, in the room it takes.
@@ -1016,7 +1037,7 @@ pub fn item(ui: &mut egui::Ui, size: Vec2, item: Item<'_>) -> (egui::Response, O
             // By a name of its own: a row's tooltip goes by the row's and a number.
             let id = response.id.with(("button", index));
             let button_response = ui.interact(button, id, Sense::click());
-            paint_button(ui, button, &button_response, *icon, tone::dim());
+            paint_button(ui, button, &button_response, *icon, Stroke::new(WEIGHT, tone::dim()));
             if button_response.on_hover_text(*tip).clicked() {
                 pressed = Some(index);
             }
