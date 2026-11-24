@@ -58,9 +58,6 @@ pub fn titlebar(ui: &mut egui::Ui, height: f32, inset: f32) -> egui::Ui {
 
 /// The window's buttons, for a row laid out from the right.
 pub fn controls(ui: &mut egui::Ui) {
-    if !crate::ghostty::look().buttons {
-        return;
-    }
     let ctx = ui.ctx().clone();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

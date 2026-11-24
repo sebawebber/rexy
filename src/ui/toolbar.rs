@@ -67,7 +67,9 @@ impl App {
         self.button(&mut bar, view, Icon::Sidebar, "Tabs in a sidebar", sidebar);
         self.switcher(&mut bar, views);
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            controls(ui);
+            if self.buttons() {
+                controls(ui);
+            }
             ui.add_space(8.0);
             self.hidden(ui, view);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
