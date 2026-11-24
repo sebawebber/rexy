@@ -55,7 +55,7 @@ pub use remembered::{LEAST_WINDOW, Remembered, state_home};
 use render::{PaneView, rgb};
 use rows::Rename;
 pub use style::icon;
-use style::{BODY, DIM, GUTTER, TEXT, fitted, suggested};
+use style::{BODY, GUTTER, fitted, suggested, tone};
 
 const DEFAULT_FONT_SIZE: f32 = 15.0;
 /// The least and the most the keys take it to.
@@ -192,7 +192,10 @@ impl App {
         // The fonts are read once, as the window opens: unlike the colours, a
         // change to them shows in the next window.
         fonts::install(&cc.egui_ctx, crate::ghostty::fonts());
-        let theme = crate::ghostty::theme();
+        let theme = crate::ghostty::theme({
+            let ctx = cc.egui_ctx.clone();
+            move || ctx.request_repaint()
+        });
         let (herald, notes) = Herald::new();
         let (ctx, raise) = (cc.egui_ctx.clone(), Raise::of(cc));
         // A picked note brings the window forward from the desktop's thread, at once:
@@ -366,7 +369,7 @@ impl App {
                 };
                 ui.heading(heading);
                 let about = "Programs you start keep running on the server.";
-                ui.label(RichText::new(about).color(DIM));
+                ui.label(RichText::new(about).color(tone::dim()));
                 ui.add_space(12.0);
                 if ui.add(action(label)).clicked() {
                     self.send(new);
@@ -374,7 +377,7 @@ impl App {
                 return;
             }
             ui.heading("Not Connected");
-            ui.add(egui::Label::new(RichText::new(&view.status).color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(&view.status).color(tone::dim())).wrap());
             // Home's address is the one typed here. Another server's comes from home.
             if self.current == 0 {
                 ui.add_space(12.0);
@@ -420,13 +423,13 @@ impl App {
                     mark(ui);
                     let room = (within.width() - 220.0).clamp(80.0, 560.0);
                     let said = format!("Lost the connection to {server}.");
-                    let said = fitted(ui, &said, FontId::proportional(BODY), TEXT, room);
+                    let said = fitted(ui, &said, FontId::proportional(BODY), tone::text(), room);
                     let room = room - said.size().x;
                     let said = ui.add(egui::Label::new(said).selectable(false));
                     // Whether it is being tried again, and why it was lost.
                     if room > 60.0 && !view.status.is_empty() {
                         let font = FontId::proportional(BODY);
-                        let why = fitted(ui, &view.status, font, DIM, room);
+                        let why = fitted(ui, &view.status, font, tone::dim(), room);
                         ui.add(egui::Label::new(why).selectable(false));
                     }
                     said.on_hover_text(&view.status);
@@ -596,9 +599,8 @@ impl eframe::App for App {
         // The panel's work, and the space it has for terminals.
         let shown = egui::CentralPanel::no_frame().show(root_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            match sidebar {
-                true => self.header(ui, view),
-                false => self.toolbar(ui, &views),
+            if !sidebar {
+                self.toolbar(ui, &views);
             }
             let Some(tab) = tab.filter(|tab| !tab.panes.is_empty()) else {
                 let area = ui.available_rect_before_wrap();
@@ -606,14 +608,15 @@ impl eframe::App for App {
                 return area;
             };
             // The terminals are cards on the window's ground, a gutter apart
-            // and a gutter from its edges: but for the row above them, and the
-            // sidebar, which keep their own distance. Each card gives up half
+            // and a gutter from its edges: but for the row above them or the
+            // sidebar beside them, which keep their own distance. Each card gives up half
             // a gutter all round, so the space they share reaches half a
             // gutter past where the outermost of them end.
             let mut within = ui.available_rect_before_wrap();
             within.max -= Vec2::splat(GUTTER);
-            if !sidebar {
-                within.min.x += GUTTER;
+            match sidebar {
+                true => within.min.y += GUTTER,
+                false => within.min.x += GUTTER,
             }
             let area = within.expand(GUTTER / 2.0);
             // Healthy needs no words.

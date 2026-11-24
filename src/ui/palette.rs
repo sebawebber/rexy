@@ -10,7 +10,7 @@ use super::{
     commands::{COMMANDS, Deed, label},
     heard::dot,
     hosts,
-    style::{BODY, BORDER, Icon, Item, ROW, SMALL, TEXT, bold, caption, item, tick},
+    style::{BODY, Icon, Item, ROW, SMALL, bold, caption, item, tick, tone},
 };
 use crate::{
     model::{Action, Answer, Host, Question, Session, Tab, View},
@@ -98,7 +98,7 @@ impl App {
             sessions.filter(move |session| Some(&session.id) != shown)
         });
         let elsewhere = elsewhere.map(|session| session.activity()).max();
-        let text = ui.painter().layout_no_wrap(name.to_owned(), bold(BODY), TEXT);
+        let text = ui.painter().layout_no_wrap(name.to_owned(), bold(BODY), tone::text());
         let size = Vec2::new((text.size().x + 54.0).min(240.0), 28.0);
         let button = Item {
             menu: true,
@@ -372,7 +372,7 @@ impl App {
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
             let rule = field.rect.bottom() + 3.0;
-            let line = Stroke::new(1.0, BORDER);
+            let line = Stroke::new(1.0, tone::border());
             ui.painter().hline(ui.max_rect().x_range(), rule, line);
             ui.add_space(6.0);
             // The keyboard is its own while it is open, wherever a click lands.

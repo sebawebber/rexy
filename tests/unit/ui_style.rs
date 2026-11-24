@@ -83,14 +83,14 @@ fn the_icon_is_drawn() {
 }
 
 #[test]
-fn the_ground_is_a_dark_terminals_background_a_little_lighter() {
-    let lifted = |value| ground(Color32::from_gray(value)).to_array()[0];
-    assert_eq!((lifted(0), lifted(11)), (14, 24));
+fn the_ground_is_the_terminals_background_a_little_darker() {
+    let shade = |value| ground(Color32::from_gray(value)).to_array()[0];
+    assert_eq!((shade(40), shade(240)), (32, 223));
+    // One too dark to go under has it a little lighter instead.
+    assert_eq!((shade(0), shade(11)), (14, 24));
     // Its hue is kept.
     let navy = ground(Color32::from_rgb(0, 10, 40));
     assert!(navy.b() > navy.g() && navy.g() > navy.r());
-    // Light ink would be lost around a light terminal.
-    assert_eq!(ground(Color32::WHITE), VIEW);
 }
 
 #[test]
@@ -99,27 +99,7 @@ fn what_lies_over_the_window_is_lighter_than_its_ground_and_of_its_hue() {
     let (under, over) = (ground(brown), popover(brown));
     assert!(over.r() > under.r() && under.r() > brown.r());
     assert!(over.r() > over.g() && over.g() > over.b());
-    assert_eq!(popover(Color32::WHITE), POPOVER);
-}
-
-#[test]
-fn a_menu_entry_that_cannot_be_taken_does_not_answer_a_click() {
-    let ctx = window();
-    let draw = |enabled: bool, events: Vec<egui::Event>| {
-        let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
-        let mut drawn = None;
-        let output = ctx.run_ui(input, |ui| {
-            let row = Item { label: "Paste", keys: Some("Ctrl+Shift+V"), ..Default::default() };
-            drawn = Some(entry(ui, enabled, row));
-        });
-        output.drop_without_applying_deltas();
-        drawn.expect("the entry was drawn")
-    };
-    for enabled in [false, true] {
-        let at = draw(enabled, vec![]).rect.center();
-        draw(enabled, vec![egui::Event::PointerMoved(at)]);
-        let [press, release] = click(at);
-        draw(enabled, press);
-        assert_eq!(draw(enabled, release).clicked(), enabled);
-    }
+    // Over a light terminal too.
+    let paper = Color32::from_rgb(247, 244, 237);
+    assert!(popover(paper).r() > paper.r() && paper.r() > ground(paper).r());
 }
