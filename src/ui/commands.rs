@@ -163,6 +163,7 @@ pub const COMMANDS: &[Command] = &[
     ("client.palette.toggle", "Command Palette…", ONCE),
     // Rex has no name for this either. Its own app keeps it among its settings.
     (REMOTE, "Toggle Remote Control", ONCE),
+    ("client.window.buttons.toggle", "Toggle Window Buttons", ONCE),
     ("client.window.frame.toggle", "Toggle Window Frame", ONCE),
     ("client.mode.enter", "Enter Mode", ONCE),
     ("client.mode.exit", "Exit Mode", ONCE),
@@ -455,6 +456,8 @@ pub(super) enum Deed {
     Focus(String),
     Font(f32),
     Sidebar,
+    /// Showing the window's own buttons, or hiding them.
+    Buttons,
     /// Rounding the window's own corners and drawing its outer line, or leaving
     /// that to the desktop.
     Frame,
@@ -573,6 +576,7 @@ impl Standing<'_> {
         // First what needs no server.
         Some(match name {
             "client.sidebar.toggle" => Deed::Sidebar,
+            "client.window.buttons.toggle" => Deed::Buttons,
             "client.window.frame.toggle" => Deed::Frame,
             "client.sidebar.activity.toggle" => Deed::Activity,
             "client.activity.next" => {
@@ -837,6 +841,7 @@ impl App {
                 self.remembered.kept.font_size = size.clamp(FONT_SIZES[0], FONT_SIZES[1]);
             }
             Deed::Sidebar => self.remembered.kept.sidebar ^= true,
+            Deed::Buttons => self.remembered.kept.buttons ^= true,
             Deed::Frame => self.remembered.kept.frame ^= true,
             // The list is the sidebar's, which is brought out for it.
             Deed::Activity => {

@@ -25,6 +25,12 @@ const TOP: f32 = 228.0;
 const FOOT: f32 = 36.0;
 
 impl App {
+    /// Whether the window draws its own buttons: not where Ghostty is told to
+    /// leave them off, nor where the user has put them away.
+    pub(super) fn buttons(&self) -> bool {
+        crate::ghostty::look().buttons && self.remembered.kept.buttons
+    }
+
     /// Every server, each with its sessions beneath it, and under each session its tabs.
     /// It lies on the window's own ground. Over them are the window's buttons and
     /// those that are asked for most, and under them the lesser ones.
@@ -33,7 +39,7 @@ impl App {
         // No wider than leaves the terminal half the window, however it was left,
         // and no narrower than its top row.
         let [least, most] = SIDEBAR_RANGE;
-        let least = if crate::ghostty::look().buttons { least.max(TOP) } else { least };
+        let least = if self.buttons() { least.max(TOP) } else { least };
         let most = (root_ui.available_width() / 2.0).clamp(least, most);
         let width = &mut self.remembered.kept.sidebar_width;
         *width = width.clamp(least, most);
@@ -46,7 +52,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let view = &views[self.current];
                 let mut top = titlebar(ui, TOOLBAR, 8.0);
-                if crate::ghostty::look().buttons {
+                if self.buttons() {
                     top.add_space(2.0);
                     controls(&mut top);
                     top.add_space(6.0);
