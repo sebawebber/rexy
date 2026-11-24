@@ -17,6 +17,7 @@ fn steps(wheel: Wheel, unit: egui::MouseWheelUnit, by: f32, rest: &mut f32) -> i
         cell: egui::vec2(8.0, 20.0),
         font_size: 15.0,
         spread: 0.0,
+        bleed: 0.0,
     };
     wheel.steps(&[turned], grid, rest)
 }
