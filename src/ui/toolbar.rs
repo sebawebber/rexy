@@ -1,4 +1,7 @@
-//! The row along the top that holds the tabs when there is no sidebar.
+//! The row along the top that holds the tabs when there is no sidebar and
+//! there is more than one of them.
+use std::cmp::Ordering::Equal;
+
 use eframe::egui::{self, Align, Layout, Sense, UiBuilder, Vec2};
 
 use super::{
@@ -9,7 +12,7 @@ use super::{
     heard::{dot, worn},
     style::{Icon, Item, TOOLBAR, icon_button, item},
 };
-use crate::model::{Action, View};
+use crate::model::{Action, Pane, Tab, View};
 
 impl App {
     /// The buttons that make another terminal: in a tab of its own, beside the
@@ -56,6 +59,23 @@ impl App {
         if let Some(pane) = picked {
             self.send(Action::Reveal { pane });
         }
+    }
+
+    /// Whether the row along the top is there. With the sidebar it is not. Nor
+    /// is it for a session of one tab with a pane on show: the header of the
+    /// pane at the window's corner then holds what is asked of the window.
+    pub(super) fn rowed(&self, view: &View) -> bool {
+        let bare = view.current_tab().is_none_or(|tab| tab.panes.is_empty());
+        !self.remembered.kept.sidebar && (bare || view.tabs().len() > 1)
+    }
+
+    /// The pane whose header stands in for that row: of those no layer floats
+    /// over the tab, the one at the top of the window, and of those the first
+    /// from its side.
+    pub(super) fn lead<'a>(&self, view: &View, tab: &'a Tab) -> Option<&'a Pane> {
+        let tiled = tab.panes.iter().filter(|pane| tab.layer(pane).is_none());
+        let first = tiled.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(Equal));
+        first.filter(|_| !self.remembered.kept.sidebar && !self.rowed(view))
     }
 
     /// With the sidebar hidden, one row holds what it held: the sessions, behind a

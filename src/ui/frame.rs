@@ -44,17 +44,22 @@ pub fn ground(ui: &egui::Ui, fill: egui::Color32, framed: bool) {
 pub fn titlebar(ui: &mut egui::Ui, height: f32, inset: f32) -> egui::Ui {
     let size = Vec2::new(ui.available_width(), height);
     let (rect, handle) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let ctx = ui.ctx();
-    if handle.double_clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!spread(ctx)));
-    } else if handle.drag_started_by(PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    }
+    held(ui.ctx(), &handle);
     let rect = rect.shrink2(egui::vec2(inset, 0.0));
     let layout = Layout::left_to_right(Align::Center);
     let mut bar = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
     bar.spacing_mut().item_spacing.x = 2.0;
     bar
+}
+
+/// What the pointer does to the window by a handle of it: a drag moves the
+/// window, and two clicks spread it over the screen or bring it back.
+pub fn held(ctx: &egui::Context, handle: &egui::Response) {
+    if handle.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!spread(ctx)));
+    } else if handle.drag_started_by(PointerButton::Primary) {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
 }
 
 /// The window's buttons, for a row laid out from the right.
