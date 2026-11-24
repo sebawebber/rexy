@@ -215,7 +215,10 @@ impl App {
                 Copied::Selection(text) => egui::OutputCommand::TextSelectionSettled(text),
             });
         }
-        let grid = Grid::new(ui.ctx(), within, self.remembered.kept.font_size);
+        let grid = Grid {
+            bleed: within.left() - rect.left() - 1.0,
+            ..Grid::new(ui.ctx(), within, self.remembered.kept.font_size)
+        };
         let id = ui.scope_id().with(("terminal", &pane.id));
         let response = ui.interact(terminal_rect, id, Sense::click_and_drag());
         if keyboard {
