@@ -591,15 +591,17 @@ impl eframe::App for App {
         let shown = shown.map(|frame| (rgb(frame.bg), frame.ansi.map(rgb)));
         let ground = style::theme(&ctx, shown);
         frame::ground(root_ui, ground);
-        // With the sidebar, tabs are listed in it. Without, they run along the top.
+        // With the sidebar, tabs are listed in it. Without, they run along the top
+        // where there are several.
         let sidebar = self.remembered.kept.sidebar;
+        let rowed = self.rowed(view);
         if sidebar {
             self.sidebar(root_ui, &views);
         }
         // The panel's work, and the space it has for terminals.
         let shown = egui::CentralPanel::no_frame().show(root_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if !sidebar {
+            if rowed {
                 self.toolbar(ui, &views);
             }
             let Some(tab) = tab.filter(|tab| !tab.panes.is_empty()) else {
@@ -614,9 +616,11 @@ impl eframe::App for App {
             // gutter past where the outermost of them end.
             let mut within = ui.available_rect_before_wrap();
             within.max -= Vec2::splat(GUTTER);
-            match sidebar {
-                true => within.min.y += GUTTER,
-                false => within.min.x += GUTTER,
+            if !rowed {
+                within.min.y += GUTTER;
+            }
+            if !sidebar {
+                within.min.x += GUTTER;
             }
             let area = within.expand(GUTTER / 2.0);
             // Healthy needs no words.
