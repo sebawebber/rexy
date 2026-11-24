@@ -35,6 +35,9 @@ pub struct Grid {
     /// How much wider a cell is than the font's own letters are apart, which
     /// may be less than nothing.
     pub spread: f32,
+    /// How far past its left and right edges the backgrounds of the first and
+    /// last cells reach, into the card's padding, as Ghostty's do.
+    pub bleed: f32,
 }
 
 impl Grid {
@@ -45,7 +48,7 @@ impl Grid {
         // A cell is a whole number of pixels each way, as Ghostty's is, so
         // that every letter is drawn on the pixels and none between them.
         let cell = egui::vec2(wide, tall).round_to_pixels(scale);
-        Self { rect, cell, font_size, spread: cell.x - wide }
+        Self { rect, cell, font_size, spread: cell.x - wide, bleed: 0.0 }
     }
 
     /// How many cells fit, and a cell's size in physical pixels.
@@ -158,7 +161,9 @@ impl PaneView {
             self.cached_rows.clear();
             self.cached_while = Some(kept);
         }
-        let painter = painter.with_clip_rect(painter.clip_rect().intersect(grid.rect));
+        let reach = grid.rect.expand2(egui::vec2(grid.bleed, 0.0));
+        let painter = painter.with_clip_rect(painter.clip_rect().intersect(reach));
+        let last = (grid.rect.width() / grid.cell.x) as usize;
         let (fg, bg) = (rgb(frame.fg), rgb(frame.bg));
         let visible = ((grid.rect.height() / grid.cell.y).ceil() as usize).min(frame.lines.len());
         let selection = style::tints(painter.ctx()).accent.gamma_multiply(0.4);
@@ -189,7 +194,14 @@ impl PaneView {
             let cached = self.cached_rows.entry(source).or_insert(cached);
             for &(start, end, color) in &cached.backgrounds {
                 if color != bg {
-                    painter.rect_filled(grid.span(y, start, end), 0, color);
+                    let mut span = grid.span(y, start, end);
+                    if start == 0 {
+                        span.min.x -= grid.bleed;
+                    }
+                    if end >= last {
+                        span.max.x = reach.max.x;
+                    }
+                    painter.rect_filled(span, 0, color);
                 }
             }
             if let Some(&Some((start, end))) = frame.selected.get(y) {
