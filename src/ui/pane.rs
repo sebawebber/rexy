@@ -11,6 +11,7 @@ use super::{
     close::{Ask, CLOSE, asking, closer, doomed},
     commands::{CLEAR, COPY_ALL, TO_TAB, title},
     floats,
+    frame::{controls, held},
     heard::dot,
     pointer::{Pointer, Wheel},
     render::{Grid, rgb},
@@ -133,7 +134,10 @@ impl App {
             true => (Icon::Restore, "Restore Panes"),
             false => (Icon::Zoom, title("pane.zoom")),
         };
-        let headed = tab.headed(pane);
+        // The one at the window's corner has what is asked of the window in its
+        // header, where no row over the panes has it, and so has a header.
+        let lead = self.lead(view, tab).is_some_and(|lead| lead.id == pane.id);
+        let headed = tab.headed(pane) || lead;
         // The layer it floats in, unless it fills the tab for now.
         let float = tab.layer(pane);
         if headed {
@@ -147,16 +151,20 @@ impl App {
             picked = grip.clicked() || (float.is_some() && grip.drag_started());
             // Dragged, it carries the pane to a row of the sidebar or a tab
             // along the top, and its title goes with the pointer meanwhile.
-            // But one that floats is moved by it, where it is.
+            // But one that floats is moved by it, where it is, and that of the
+            // one at the window's corner is the window's handle.
             if let Some(float) = float {
                 self.grip(&grip, float, None);
+            } else if lead {
+                held(ui.ctx(), &grip);
             } else if grip.drag_started()
                 && let Some(session) = view.selected_session.clone()
             {
                 let from = Target { server: self.current, session, tab: Some(tab.id.clone()) };
                 DragAndDrop::set_payload(ui.ctx(), Carried { from, pane: pane.id.clone() });
             }
-            let carried = grip.interact_pointer_pos().filter(|_| grip.dragged() && float.is_none());
+            let carried = grip.interact_pointer_pos();
+            let carried = carried.filter(|_| grip.dragged() && float.is_none() && !lead);
             if let Some(at) = carried {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 let layer = egui::LayerId::new(egui::Order::Tooltip, id);
@@ -174,7 +182,7 @@ impl App {
             // the keyboard, and under the pointer. One wide enough has those
             // that make another pane as well.
             let makes = bar.width() >= MAKERS && !tab.zoomed;
-            let (mut buttons, header) = buttons(ui, bar, if makes { 5 } else { 2 });
+            let (mut buttons, mut header) = buttons(ui, bar, if makes { 5 } else { 2 });
             let near = over || active;
             if ask == Ask::Again {
                 buttons.add_space(SMALL_BUTTON);
@@ -193,6 +201,22 @@ impl App {
                 if faint_button(&mut buttons, icon, &tip, near).clicked() {
                     self.todo.push((name, Some(pane.id.clone())));
                 }
+            }
+            // The window's buttons, and what brings the sidebar back and the
+            // panes out of sight, go ahead of the title.
+            if lead {
+                let layout = Layout::left_to_right(Align::Center);
+                let mut ahead = ui.new_child(UiBuilder::new().max_rect(header).layout(layout));
+                ahead.spacing_mut().item_spacing.x = 2.0;
+                if self.buttons() {
+                    ahead.add_space(2.0);
+                    controls(&mut ahead);
+                    ahead.add_space(6.0);
+                }
+                let toggle = "client.sidebar.toggle";
+                self.button(&mut ahead, view, Icon::Sidebar, "Tabs in a sidebar", toggle);
+                self.hidden(&mut ahead, view);
+                header.min.x = ahead.min_rect().right();
             }
             let color = if active { tone::text() } else { tone::dim() };
             heading(ui, header, pane, &pane.title, color, &pane.word().unwrap_or_default());
