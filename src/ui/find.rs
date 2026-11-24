@@ -3,7 +3,7 @@ use eframe::egui::{self, Align2, FontId, Key, Margin, Rect, UiBuilder};
 
 use super::{
     App,
-    style::{DIM, SMALL},
+    style::{SMALL, tone},
 };
 use crate::{model::Pane, terminal::Request};
 
@@ -51,7 +51,7 @@ impl App {
         let size = egui::vec2(within.width().min(300.0), 32.0);
         let bar = Rect::from_min_size(within.right_top() - egui::vec2(size.x, 0.0), size);
         let font = FontId::proportional(SMALL);
-        let said = ui.painter().layout_no_wrap(said, font, DIM);
+        let said = ui.painter().layout_no_wrap(said, font, tone::dim());
         // The whole bar is the field, so that a click anywhere on it leaves it open.
         let margin = Margin { left: 10, right: (said.size().x + 20.0) as i8, ..Margin::ZERO };
         let field = egui::TextEdit::singleline(&mut find.text)
@@ -63,7 +63,7 @@ impl App {
             .min_size(bar.size());
         let field = ui.new_child(UiBuilder::new().max_rect(bar)).add(field);
         let count = bar.right_center() - egui::vec2(said.size().x + 10.0, said.size().y / 2.0);
-        ui.painter().galley(count, said, DIM);
+        ui.painter().galley(count, said, tone::dim());
         let request = if std::mem::take(&mut find.fresh) {
             field.request_focus();
             None

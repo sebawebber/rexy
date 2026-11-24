@@ -6,7 +6,7 @@ use eframe::egui::{
     StrokeKind, UiBuilder, Vec2, ViewportCommand,
 };
 
-use super::style::{CARD_RADIUS, EDGE_LINE, GUTTER, Icon, round_button};
+use super::style::{CARD_RADIUS, GUTTER, Icon, round_button, tone};
 
 /// How near an edge of the window the pointer sizes it, and how near a corner.
 const EDGE: f32 = 5.0;
@@ -33,6 +33,7 @@ fn corners(ctx: &egui::Context, framed: bool) -> f32 {
 /// The window's ground, which everything in it lies on.
 pub fn ground(ui: &egui::Ui, fill: egui::Color32, framed: bool) {
     let ctx = ui.ctx();
+    let fill = fill.gamma_multiply(crate::ghostty::look().opacity);
     ui.painter().rect_filled(ctx.content_rect(), corners(ctx, framed), fill);
 }
 
@@ -58,6 +59,9 @@ pub fn titlebar(ui: &mut egui::Ui, height: f32, inset: f32) -> egui::Ui {
 
 /// The window's buttons, for a row laid out from the right.
 pub fn controls(ui: &mut egui::Ui) {
+    if !crate::ghostty::look().buttons {
+        return;
+    }
     let ctx = ui.ctx().clone();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -88,7 +92,7 @@ pub fn edges(ui: &egui::Ui, framed: bool) {
     }
     let window = ctx.content_rect();
     if framed {
-        let line = Stroke::new(1.0, EDGE_LINE);
+        let line = Stroke::new(1.0, tone::edge_line());
         ui.painter().rect_stroke(window, corners(ctx, true), line, StrokeKind::Inside);
     }
     for (direction, rect) in handles(window, EDGE, CORNER) {

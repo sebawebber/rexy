@@ -13,26 +13,31 @@ fn a_configuration_comes_to_its_themes_colours_with_its_own_over_them() {
         "cursor": "#ebdbb2",
         "palette": ["0=#1d2021", "1=#cc241d"],
     });
-    assert_eq!(read(config, named), Some(theme.clone()));
+    assert_eq!(read(config, named, false), Some(theme.clone()));
     // What the configuration sets itself stands, wherever in it the theme is named.
     let own = "background = 000000\npalette = 1=#ff0000\npalette = 9=fb4934\ntheme = \"Gruvbox Dark Hard\"\n";
     let mut over = theme.clone();
     over["background"] = json!("#000000");
     over["palette"] = json!(["0=#1d2021", "1=#ff0000", "9=#fb4934"]);
-    assert_eq!(read(own, named), Some(over));
-    // Of one for the light and one for the dark, the dark.
+    assert_eq!(read(own, named, false), Some(over));
+    // Of one for the light and one for the dark, the one the desktop is in.
     let pair = "theme = light:Day, dark:Gruvbox Dark Hard";
-    assert_eq!(read(pair, named), Some(theme.clone()));
+    assert_eq!(read(pair, named, false), Some(theme.clone()));
+    let day = |name: &str| (name == "Day").then(|| "background = #ffffff\n".to_owned());
+    assert_eq!(read(pair, day, true), Some(json!({ "background": "#ffffff" })));
+    assert_eq!(read(pair, day, false), None);
+    // One theme for both is the theme of either.
+    assert_eq!(read("theme = Gruvbox Dark Hard", named, true), Some(theme.clone()));
     // A colour set to nothing, or by a name, is left to the terminal.
     let unset =
         "theme = Gruvbox Dark Hard\ncursor-color =\nforeground = cell-foreground\npalette = 0=red";
     let mut left = theme;
     left.as_object_mut().unwrap().remove("cursor");
     left.as_object_mut().unwrap().remove("foreground");
-    assert_eq!(read(unset, named), Some(left));
+    assert_eq!(read(unset, named, false), Some(left));
     // A theme that is not to be found, and a configuration of no colours.
-    assert_eq!(read("theme = Gone", named), None);
-    assert_eq!(read("font-size = 13\n# background = #000000\n", named), None);
+    assert_eq!(read("theme = Gone", named, false), None);
+    assert_eq!(read("font-size = 13\n# background = #000000\n", named, false), None);
 }
 
 #[test]
@@ -118,7 +123,7 @@ fn the_configuration_is_in_either_file_and_the_newer_name_stands_over_the_older(
     fs::write(&new, "background = #222222\nfont-family = New").unwrap();
     let both = read_config(&home).unwrap();
     assert_eq!(families(&both), ["Old", "New"]);
-    assert_eq!(read(&both, |_| None), Some(json!({ "background": "#222222" })));
+    assert_eq!(read(&both, |_| None, false), Some(json!({ "background": "#222222" })));
     // The old name alone.
     fs::remove_file(&new).unwrap();
     assert_eq!(families(&read_config(&home).unwrap()), ["Old"]);
@@ -171,7 +176,7 @@ fn config_file_includes_expand_omarchy_themes_and_cjk_fallback_without_cycles() 
     let expanded = read_config_in(&config_home, Some(&user_home)).unwrap();
     assert_eq!(families(&expanded), ["Monaspace Neon NF", "matsunoha-tc-1.0"]);
     assert_eq!(
-        read(&expanded, |_| None),
+        read(&expanded, |_| None, false),
         Some(json!({
             "background": "#282828",
             "foreground": "#d4be98",
@@ -284,12 +289,12 @@ fn config_files_load_in_ghostty_order_with_dedupe_cycles_and_resets() {
     fs::write(own.join("config"), "config-file = \"c.conf\"\n").unwrap();
     fs::write(own.join("config.ghostty"), "background = #999999\n").unwrap();
     let loaded = load_config_in(&home, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#111111" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#111111" })));
 
     // Empty config-file in config.ghostty clears config's queued includes.
     fs::write(own.join("config.ghostty"), "config-file =\nbackground = #445566\n").unwrap();
     let loaded = load_config_in(&home, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#445566" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#445566" })));
 
     // Global canonical dedupe: [c, b] with b -> c skips the second c.
     fs::remove_file(own.join("config.ghostty")).unwrap();
@@ -297,7 +302,7 @@ fn config_files_load_in_ghostty_order_with_dedupe_cycles_and_resets() {
     fs::write(own.join("b.conf"), "background = #222222\nconfig-file = \"c.conf\"\n").unwrap();
     fs::write(own.join("config"), "config-file = \"c.conf\"\nconfig-file = \"b.conf\"\n").unwrap();
     let loaded = load_config_in(&home, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#222222" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#222222" })));
 
     // Clear by index: config -> [a, b], a clears and appends [d, e] -> d skipped, e loaded.
     fs::write(own.join("d.conf"), "background = #dddddd\nforeground = #111111\n").unwrap();
@@ -310,14 +315,14 @@ fn config_files_load_in_ghostty_order_with_dedupe_cycles_and_resets() {
     fs::write(own.join("b.conf"), "background = #bbbbbb\n").unwrap();
     fs::write(own.join("config"), "config-file = \"a.conf\"\nconfig-file = \"b.conf\"\n").unwrap();
     let loaded = load_config_in(&home, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#eeeeee" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#eeeeee" })));
 
     // Cycles terminate cleanly.
     fs::write(own.join("a.conf"), "background = #aaaaaa\nconfig-file = \"b.conf\"\n").unwrap();
     fs::write(own.join("b.conf"), "background = #bbbbbb\nconfig-file = \"a.conf\"\n").unwrap();
     fs::write(own.join("config"), "config-file = \"a.conf\"\n").unwrap();
     let loaded = load_config_in(&home, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#bbbbbb" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#bbbbbb" })));
 
     // MAX_CONFIG_FILES cap holds on long chains.
     let chain = temp_dir("cap");
@@ -351,7 +356,7 @@ fn relative_config_files_follow_ghostty_symlink_rules() {
     fs::write(real.join("top_target.conf"), "config-file = \"top_rel.conf\"\n").unwrap();
     std::os::unix::fs::symlink(real.join("top_target.conf"), own.join("config")).unwrap();
     let loaded = load_config_in(&root, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#111111" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#111111" })));
 
     // Symlinked included file (relative include) resolves nested relative includes against its target dir (real/).
     fs::remove_file(own.join("config")).unwrap();
@@ -361,7 +366,7 @@ fn relative_config_files_follow_ghostty_symlink_rules() {
     std::os::unix::fs::symlink(real.join("inc_target.conf"), own.join("link.conf")).unwrap();
     fs::write(own.join("config"), "config-file = \"link.conf\"\n").unwrap();
     let loaded = load_config_in(&root, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#444444" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#444444" })));
 
     // Symlinked included file (absolute or ~/ include) resolves nested relative includes against its written dir (ghostty/).
     fs::write(
@@ -370,11 +375,11 @@ fn relative_config_files_follow_ghostty_symlink_rules() {
     )
     .unwrap();
     let loaded = load_config_in(&root, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#333333" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#333333" })));
 
     fs::write(own.join("config"), "config-file = \"~/ghostty/link.conf\"\n").unwrap();
     let loaded = load_config_in(&root, Some(&root)).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#333333" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#333333" })));
 
     // Two distinct absolute symlinks to the same file each resolve nested relative includes
     // against their own directory without canonical deduplication skipping the second.
@@ -398,7 +403,7 @@ fn relative_config_files_follow_ghostty_symlink_rules() {
     .unwrap();
     let loaded = load_config_in(&root, None).unwrap();
     assert_eq!(
-        read(&loaded.text, |_| None),
+        read(&loaded.text, |_| None, false),
         Some(json!({ "background": "#202020", "foreground": "#aaaaaa" }))
     );
 
@@ -428,7 +433,7 @@ fn missing_optional_includes_and_special_files_are_safe() {
     )
     .unwrap();
     let loaded = load_config_in(&root, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#123456" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#123456" })));
     assert!(loaded.referenced.contains(&missing_opt));
 
     fs::remove_dir_all(&root).unwrap();
@@ -483,7 +488,7 @@ fn nested_config_chain_applies_theme_fonts_and_watches() {
     let named =
         |name: &str| theme_candidates(&xdg, name).into_iter().find_map(|p| read_regular(&p));
     assert_eq!(
-        read(&loaded.text, named),
+        read(&loaded.text, named, false),
         Some(json!({
             "background": "#f4f1ea",
             "foreground": "#2a2d31",
@@ -524,7 +529,7 @@ fn reset_after_many_optional_includes_still_watches_active_include() {
     fs::write(own.join("config"), config).unwrap();
 
     let loaded = load_config_in(&root, None).unwrap();
-    assert_eq!(read(&loaded.text, |_| None), Some(json!({ "background": "#112233" })));
+    assert_eq!(read(&loaded.text, |_| None, false), Some(json!({ "background": "#112233" })));
     assert!(kept_in(&root, None).contains(&active_dir));
 
     fs::remove_dir_all(&root).unwrap();
@@ -774,4 +779,29 @@ fn debounce_coalesces_multi_step_swap_without_fallback_flash() {
     assert_eq!(*receiver.borrow_and_update(), Some(json!({ "background": "#f4f1ea" })));
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_configuration_says_how_the_window_looks() {
+    assert_eq!(look_of("font-size = 13\n"), Look { cursor: None, opacity: 1.0, buttons: true });
+    let shapes = [
+        ("block", CursorShape::Block),
+        ("bar", CursorShape::Bar),
+        ("underline", CursorShape::Underline),
+        ("block_hollow", CursorShape::Hollow),
+    ];
+    for (name, shape) in shapes {
+        assert_eq!(look_of(&format!("cursor-style = {name}")).cursor, Some(shape));
+    }
+    assert_eq!(look_of("cursor-style = block\ncursor-style = wedge").cursor, None);
+    assert_eq!(look_of("background-opacity = 0.85").opacity, 0.85);
+    assert_eq!(look_of("background-opacity = 0.5\nbackground-opacity = 0.95").opacity, 0.95);
+    assert_eq!(look_of("background-opacity = 7").opacity, 1.0);
+    assert_eq!(look_of("background-opacity = much").opacity, 1.0);
+    for hidden in ["false", "none"] {
+        assert!(!look_of(&format!("window-decoration = {hidden}")).buttons);
+    }
+    for shown in ["true", "auto", "client", "server"] {
+        assert!(look_of(&format!("window-decoration = {shown}")).buttons);
+    }
 }

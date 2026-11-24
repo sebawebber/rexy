@@ -45,7 +45,7 @@ fn a_framed_window_rounds_its_ground_and_outlines_it() {
     assert_eq!(drawn[0].corner_radius, round);
     assert_eq!(drawn[0].fill, Color32::BLACK);
     assert_eq!(drawn[1].corner_radius, round);
-    assert_eq!(drawn[1].stroke, Stroke::new(1.0, EDGE_LINE));
+    assert_eq!(drawn[1].stroke, Stroke::new(1.0, tone::edge_line()));
 }
 
 #[test]
