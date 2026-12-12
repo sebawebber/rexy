@@ -10,7 +10,7 @@ use super::{
     input,
     keymap::{self, Binding, FORWARD, Step},
     palette,
-    style::{BODY, DIM, SMALL, bold, hint, hint_width},
+    style::{BODY, SMALL, bold, hint, hint_width, tone},
 };
 use crate::{
     model::{Action, Called, Pane, View},
@@ -46,7 +46,7 @@ impl App {
         let line = keys.pending.is_empty();
         let more = |left: usize| {
             let more = format!("and {left} more");
-            egui::Label::new(egui::RichText::new(more).size(SMALL).color(DIM)).selectable(false)
+            egui::Label::new(egui::RichText::new(more).size(SMALL).color(tone::dim())).selectable(false)
         };
         area.show(ctx, |ui| {
             frame.show(ui, |ui| {

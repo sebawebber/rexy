@@ -13,26 +13,31 @@ fn a_configuration_comes_to_its_themes_colours_with_its_own_over_them() {
         "cursor": "#ebdbb2",
         "palette": ["0=#1d2021", "1=#cc241d"],
     });
-    assert_eq!(read(config, named), Some(theme.clone()));
+    assert_eq!(read(config, named, false), Some(theme.clone()));
     // What the configuration sets itself stands, wherever in it the theme is named.
     let own = "background = 000000\npalette = 1=#ff0000\npalette = 9=fb4934\ntheme = \"Gruvbox Dark Hard\"\n";
     let mut over = theme.clone();
     over["background"] = json!("#000000");
     over["palette"] = json!(["0=#1d2021", "1=#ff0000", "9=#fb4934"]);
-    assert_eq!(read(own, named), Some(over));
-    // Of one for the light and one for the dark, the dark.
+    assert_eq!(read(own, named, false), Some(over));
+    // Of one for the light and one for the dark, the one the desktop is in.
     let pair = "theme = light:Day, dark:Gruvbox Dark Hard";
-    assert_eq!(read(pair, named), Some(theme.clone()));
+    assert_eq!(read(pair, named, false), Some(theme.clone()));
+    let day = |name: &str| (name == "Day").then(|| "background = #ffffff\n".to_owned());
+    assert_eq!(read(pair, day, true), Some(json!({ "background": "#ffffff" })));
+    assert_eq!(read(pair, day, false), None);
+    // One theme for both is the theme of either.
+    assert_eq!(read("theme = Gruvbox Dark Hard", named, true), Some(theme.clone()));
     // A colour set to nothing, or by a name, is left to the terminal.
     let unset =
         "theme = Gruvbox Dark Hard\ncursor-color =\nforeground = cell-foreground\npalette = 0=red";
     let mut left = theme;
     left.as_object_mut().unwrap().remove("cursor");
     left.as_object_mut().unwrap().remove("foreground");
-    assert_eq!(read(unset, named), Some(left));
+    assert_eq!(read(unset, named, false), Some(left));
     // A theme that is not to be found, and a configuration of no colours.
-    assert_eq!(read("theme = Gone", named), None);
-    assert_eq!(read("font-size = 13\n# background = #000000\n", named), None);
+    assert_eq!(read("theme = Gone", named, false), None);
+    assert_eq!(read("font-size = 13\n# background = #000000\n", named, false), None);
 }
 
 #[test]
@@ -118,9 +123,34 @@ fn the_configuration_is_in_either_file_and_the_newer_name_stands_over_the_older(
     fs::write(&new, "background = #222222\nfont-family = New").unwrap();
     let both = read_config(&home).unwrap();
     assert_eq!(families(&both), ["Old", "New"]);
-    assert_eq!(read(&both, |_| None), Some(json!({ "background": "#222222" })));
+    assert_eq!(read(&both, |_| None, false), Some(json!({ "background": "#222222" })));
     // The old name alone.
     fs::remove_file(&new).unwrap();
     assert_eq!(families(&read_config(&home).unwrap()), ["Old"]);
     fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_configuration_says_how_the_window_looks() {
+    assert_eq!(look_of("font-size = 13\n"), Look { cursor: None, opacity: 1.0, buttons: true });
+    let shapes = [
+        ("block", CursorShape::Block),
+        ("bar", CursorShape::Bar),
+        ("underline", CursorShape::Underline),
+        ("block_hollow", CursorShape::Hollow),
+    ];
+    for (name, shape) in shapes {
+        assert_eq!(look_of(&format!("cursor-style = {name}")).cursor, Some(shape));
+    }
+    assert_eq!(look_of("cursor-style = block\ncursor-style = wedge").cursor, None);
+    assert_eq!(look_of("background-opacity = 0.85").opacity, 0.85);
+    assert_eq!(look_of("background-opacity = 0.5\nbackground-opacity = 0.95").opacity, 0.95);
+    assert_eq!(look_of("background-opacity = 7").opacity, 1.0);
+    assert_eq!(look_of("background-opacity = much").opacity, 1.0);
+    for hidden in ["false", "none"] {
+        assert!(!look_of(&format!("window-decoration = {hidden}")).buttons);
+    }
+    for shown in ["true", "auto", "client", "server"] {
+        assert!(look_of(&format!("window-decoration = {shown}")).buttons);
+    }
 }

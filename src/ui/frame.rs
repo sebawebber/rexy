@@ -6,7 +6,7 @@ use eframe::egui::{
     StrokeKind, UiBuilder, Vec2, ViewportCommand,
 };
 
-use super::style::{CARD_RADIUS, EDGE_LINE, GUTTER, Icon, round_button};
+use super::style::{CARD_RADIUS, GUTTER, Icon, round_button, tone};
 
 /// How near an edge of the window the pointer sizes it, and how near a corner.
 const EDGE: f32 = 5.0;
@@ -32,6 +32,7 @@ fn corners(ctx: &egui::Context) -> f32 {
 /// The window's ground, which everything in it lies on.
 pub fn ground(ui: &egui::Ui, fill: egui::Color32) {
     let ctx = ui.ctx();
+    let fill = fill.gamma_multiply(crate::ghostty::look().opacity);
     ui.painter().rect_filled(ctx.content_rect(), corners(ctx), fill);
 }
 
@@ -42,17 +43,22 @@ pub fn ground(ui: &egui::Ui, fill: egui::Color32) {
 pub fn titlebar(ui: &mut egui::Ui, height: f32, inset: f32) -> egui::Ui {
     let size = Vec2::new(ui.available_width(), height);
     let (rect, handle) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let ctx = ui.ctx();
-    if handle.double_clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!spread(ctx)));
-    } else if handle.drag_started_by(PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    }
+    held(ui.ctx(), &handle);
     let rect = rect.shrink2(egui::vec2(inset, 0.0));
     let layout = Layout::left_to_right(Align::Center);
     let mut bar = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
     bar.spacing_mut().item_spacing.x = 2.0;
     bar
+}
+
+/// What the pointer does to the window by a handle of it: a drag moves the
+/// window, and two clicks spread it over the screen or bring it back.
+pub fn held(ctx: &egui::Context, handle: &egui::Response) {
+    if handle.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!spread(ctx)));
+    } else if handle.drag_started_by(PointerButton::Primary) {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
 }
 
 /// The window's buttons, for a row laid out from the right.
@@ -85,7 +91,7 @@ pub fn edges(ui: &egui::Ui) {
         return;
     }
     let window = ctx.content_rect();
-    let line = Stroke::new(1.0, EDGE_LINE);
+    let line = Stroke::new(1.0, tone::edge_line());
     ui.painter().rect_stroke(window, corners(ctx), line, StrokeKind::Inside);
     for (direction, rect) in handles(window, EDGE, CORNER) {
         let id = egui::Id::unique(("window edge", direction as u8));

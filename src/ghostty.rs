@@ -14,12 +14,18 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
 
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
+
+use crate::terminal::CursorShape;
 
 /// The colours Ghostty's configuration gives the terminals, as they are now.
 /// None, where it gives none.
@@ -60,8 +66,134 @@ fn read_config(home: &Path) -> Option<String> {
 /// The theme Ghostty would use here, as it is now and as it comes to be.
 /// Ghostty reads its configuration again when it is asked to. This follows the
 /// files themselves, so that what is saved shows without asking.
-pub fn theme() -> Theme {
-    home().map_or_else(|| watch::channel(None).1, follow)
+pub fn theme(changed: impl Fn() + Send + 'static) -> Theme {
+    let Some(home) = home() else {
+        appearance(changed);
+        return watch::channel(None).1;
+    };
+    let read = home.clone();
+    let (sender, theme) = watch::channel(None);
+    appearance({
+        let sender = sender.clone();
+        move || {
+            if let Some(now) = theme_in(&read) {
+                sender.send_replace(Some(now));
+            }
+            changed();
+        }
+    });
+    following(home, sender);
+    theme
+}
+
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const SCHEME: &str = "color-scheme";
+
+fn scheme(value: &zbus::Variant<'_>) -> Option<bool> {
+    match value {
+        zbus::Variant::Variant(inner) => scheme(inner),
+        zbus::Variant::U32(scheme) => Some(*scheme == 2),
+        _ => None,
+    }
+}
+
+fn appearance(changed: impl Fn() + Send + 'static) {
+    let (first, read) = std::sync::mpsc::channel();
+    let work = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        let Ok(runtime) = runtime else { return };
+        runtime.block_on(async {
+            use futures_util::StreamExt;
+            let Ok(bus) = zbus::Connection::session().await else { return };
+            let rule = zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(SETTINGS)
+                .member("SettingChanged")
+                .build();
+            let Ok(rule) = rule else { return };
+            let signals = zbus::MessageStream::for_match_rule(rule, &bus, None).await;
+            let Ok(mut signals) = signals else { return };
+            let asked = (APPEARANCE, SCHEME);
+            let reply =
+                bus.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "Read", &asked).await;
+            if let Ok(reply) = reply
+                && let Ok(value) = reply.body().deserialize::<zbus::Variant<'_>>()
+                && let Some(light) = scheme(&value)
+            {
+                LIGHT.store(light, Ordering::Relaxed);
+            }
+            let _ = first.send(());
+            while let Some(Ok(signal)) = signals.next().await {
+                let body = signal.body();
+                let Ok((space, key, value)) = body.deserialize::<(&str, &str, zbus::Variant<'_>)>()
+                else {
+                    continue;
+                };
+                let Some(light) = scheme(&value).filter(|_| (space, key) == asked) else {
+                    continue;
+                };
+                if LIGHT.swap(light, Ordering::Relaxed) != light {
+                    changed();
+                }
+            }
+        });
+    };
+    if thread::Builder::new().name("appearance".into()).spawn(work).is_ok() {
+        let _ = read.recv_timeout(Duration::from_millis(500));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub cursor: Option<CursorShape>,
+    pub opacity: f32,
+    pub buttons: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { cursor: None, opacity: 1.0, buttons: true }
+    }
+}
+
+pub fn look() -> Look {
+    static LOOK: OnceLock<Look> = OnceLock::new();
+    *LOOK.get_or_init(|| match config() {
+        Some((_, config)) if !cfg!(test) => look_of(&config),
+        _ => Look::default(),
+    })
+}
+
+fn look_of(config: &str) -> Look {
+    let mut look = Look::default();
+    for (key, value) in settings(config) {
+        match key {
+            "cursor-style" => {
+                look.cursor = match value {
+                    "block" => Some(CursorShape::Block),
+                    "bar" => Some(CursorShape::Bar),
+                    "underline" => Some(CursorShape::Underline),
+                    "block_hollow" => Some(CursorShape::Hollow),
+                    _ => None,
+                }
+            }
+            "background-opacity" => {
+                look.opacity = value.parse().map_or(1.0, |opacity: f32| opacity.clamp(0.0, 1.0));
+            }
+            "window-decoration" => look.buttons = !matches!(value, "false" | "none"),
+            _ => {}
+        }
+    }
+    look
 }
 
 /// The theme of the configuration under `home`, read again whenever something
@@ -69,12 +201,19 @@ pub fn theme() -> Theme {
 /// which sleeps until then. A theme that goes is not followed: what the
 /// terminals have, they keep, and those still to come are given the same.
 /// Where nothing can be heard of, the theme stays as it was first read.
+#[cfg(test)]
 fn follow(home: PathBuf) -> Theme {
+    let (sender, theme) = watch::channel(None);
+    following(home, sender);
+    theme
+}
+
+fn following(home: PathBuf, sender: watch::Sender<Option<Value>>) {
     // Heard of before the first read, so that nothing changes unheard between.
     let heard = Heard::new().filter(|heard| heard.of(&kept(&home)));
-    let (sender, theme) = watch::channel(theme_in(&home));
+    sender.send_replace(theme_in(&home));
     let Some(mut heard) = heard else {
-        return theme;
+        return;
     };
     let watching = thread::Builder::new().name("ghostty-theme".into()).spawn(move || {
         while heard.wait() && !sender.is_closed() {
@@ -90,7 +229,6 @@ fn follow(home: PathBuf) -> Theme {
     if let Err(error) = watching {
         eprintln!("Cannot follow Ghostty's theme: {error}");
     }
-    theme
 }
 
 /// The directories the configuration under `home` is kept in: Ghostty's own,
@@ -151,7 +289,7 @@ fn theme_in(home: &Path) -> Option<Value> {
         let mut files = own.into_iter().chain(came);
         files.find_map(|file| fs::read_to_string(file).ok())
     };
-    read(&config, named)
+    read(&config, named, light())
 }
 
 /// The families of font Ghostty would draw its text in here, each standing
@@ -196,14 +334,15 @@ fn color(value: &str) -> Option<String> {
 /// The theme a configuration comes to: the colours of the theme it names, as
 /// `named` finds that, with those it sets itself in place of them. Nothing, if
 /// it comes to no colour at all.
-fn read(config: &str, named: impl Fn(&str) -> Option<String>) -> Option<Value> {
-    // Of a theme for the light of day and one for the dark, the dark: the
-    // window's own colours are dark.
+fn read(config: &str, named: impl Fn(&str) -> Option<String>, light: bool) -> Option<Value> {
+    // Of a theme for the light of day and one for the dark, the one the
+    // desktop is in.
     let theme = settings(config).filter(|(key, _)| *key == "theme").last();
     let theme = theme.map(|(_, name)| {
         let mut parts = name.split(',').map(str::trim);
-        let dark = parts.find_map(|part| part.strip_prefix("dark:"));
-        dark.map_or(name, str::trim)
+        let prefix = if light { "light:" } else { "dark:" };
+        let mine = parts.find_map(|part| part.strip_prefix(prefix));
+        mine.map_or(name, str::trim)
     });
     let theme = theme.filter(|name| !name.is_empty()).and_then(named);
     let mut colors = Map::new();

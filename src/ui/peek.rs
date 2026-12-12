@@ -9,7 +9,7 @@ use super::{
     pane::{PANE_HEADER, buttons, heading, hold, room},
     pointer::{Pointer, Wheel},
     render::{Grid, PaneView, rgb},
-    style::{BODY, CARD, CARD_RADIUS, DIM, Icon, TEXT, small_button},
+    style::{BODY, CARD_RADIUS, Icon, small_button, tone},
 };
 use crate::{model::View, terminal::Request};
 
@@ -108,7 +108,7 @@ impl App {
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_CENTER)
             .fixed_pos(within.center());
-        let ground = pane.frame.as_ref().map_or(CARD, |frame| rgb(frame.bg));
+        let ground = pane.frame.as_ref().map_or(tone::card(), |frame| rgb(frame.bg));
         let shown = area.show(ctx, |ui| {
             let card = egui::Frame::popup(ui.style()).inner_margin(0).fill(ground);
             card.show(ui, |ui| {
@@ -116,11 +116,11 @@ impl App {
                     ui.allocate_exact_size(all.min(most) + edges, Sense::click());
                 // The key that looked at it looks at the next, and closes it
                 // after the last.
-                let (mut buttons, bar) = buttons(ui, card.with_max_y(card.top() + PANE_HEADER));
+                let (mut buttons, bar) = buttons(ui, card.with_max_y(card.top() + PANE_HEADER), 2);
                 let tip = self.keys.map.tip("Next, or Close", NEXT);
                 close = small_button(&mut buttons, Icon::Close, &tip).clicked();
                 go = small_button(&mut buttons, Icon::Zoom, "Go to Pane").clicked();
-                heading(ui, bar, pane, &title, TEXT, &lasted.unwrap_or_default());
+                heading(ui, bar, pane, &title, tone::text(), &lasted.unwrap_or_default());
                 if keyboard {
                     hold(ui, &response);
                 }
@@ -128,7 +128,13 @@ impl App {
                 let (Some(frame), Some(peek)) = (&pane.frame, &mut self.peek) else {
                     let font = FontId::proportional(BODY);
                     let center = within.center();
-                    ui.painter().text(center, Align2::CENTER_CENTER, &pane.status, font, DIM);
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        &pane.status,
+                        font,
+                        tone::dim(),
+                    );
                     return;
                 };
                 // A terminal taller than the room shows its foot.

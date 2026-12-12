@@ -7,10 +7,10 @@ use eframe::egui::{
 
 use super::{
     App,
-    close::{Ask, CLOSE, CLOSE_TAB, asking, closer},
+    close::{Ask, CLOSE, asking, closer},
     heard::dot,
     remembered::flip,
-    style::{BODY, DIM, Icon, Item, ROW, SMALL, bold, entry, fold, item, tints},
+    style::{BODY, Icon, Item, LABEL_ROW, SMALL, entry, fold, item, tints, tone},
 };
 use crate::model::{self, Action, Activity, Edit, Session, Tab};
 
@@ -74,8 +74,7 @@ impl App {
         egui::Id::unique(("row", host, &target.session, &target.tab))
     }
 
-    /// Whether a session's tabs are folded away under its name. Only several
-    /// are: a session's one tab is its own row.
+    /// Whether a session's tabs are folded away under its name. Only several are.
     pub(super) fn folded(&self, session: &Session) -> bool {
         session.tabs.len() > 1 && self.remembered.kept.folded.contains(&session.id)
     }
@@ -195,9 +194,7 @@ impl App {
         }
     }
 
-    /// A session in the sidebar: its name, heading its tabs. One with a single
-    /// tab is a row like a tab's, which goes by the session's name and says the
-    /// tab's after it.
+    /// A session in the sidebar: its name, small over its tabs.
     pub(super) fn session(
         &mut self,
         ui: &mut egui::Ui,
@@ -208,25 +205,13 @@ impl App {
     ) {
         let session = &sessions[index];
         let target = Target { server, session: session.id.clone(), tab: None };
-        let lone = match session.tabs.as_slice() {
-            [tab] => Some(tab),
-            _ => None,
-        };
         // Several tabs fold away under its name, which then stands for them:
         // it is lit while one of them is on show, and says the most pressing
         // thing any of them does.
         let (folds, folded) = (session.tabs.len() > 1, self.folded(session));
-        let height = if lone.is_some() { ROW } else { 28.0 };
-        let size = Vec2::new(ui.available_width(), height);
+        let size = Vec2::new(ui.available_width(), LABEL_ROW);
         let id = self.row(&target);
         if self.renaming(ui, &target, id, size).is_some() {
-            return;
-        }
-        // Its one tab has no row of its own for the field that renames it.
-        let tab = lone.map(|tab| Target { tab: Some(tab.id.clone()), ..target.clone() });
-        if let Some(tab) = &tab
-            && self.renaming(ui, tab, self.row(tab), size).is_some()
-        {
             return;
         }
         // Closing it loses nothing if it is one tab at most, with nothing in
@@ -234,49 +219,27 @@ impl App {
         // press of a button that stands beside the one for a new tab.
         let spared = session.tabs.len() <= 1 && session.tabs.iter().all(Tab::idle);
         let ask = self.closing.ask(id, spared);
-        // Its one tab, asked to close by a command, asks again here: by its own
-        // name, and of itself, for the session outlives it.
-        let asked = tab.as_ref();
-        let asked = asked.filter(|tab| self.closing.waits(self.row(tab)));
-        // What the tab's own row would say of it.
-        let muted = lone.map(|tab| self.remembered.kept.muted.contains(&tab.id));
-        // Under the session's name, what the tab says or the tab's own.
-        let told = lone.map(|tab| self.lines(ui.ctx(), tab, &session.name, tab.name()));
-        let (said, under, word, tip) = told.unwrap_or_default();
-        let behind = lone.map(Tab::behind).unwrap_or_default();
         let row = Item {
             id: Some(id),
-            caption: lone.is_none(),
-            icon: lone.map(Tab::program),
-            behind: &behind,
-            under: &under,
-            selected: (lone.is_some() || folded) && shown,
-            mark: match muted {
-                Some(true) => Some((Icon::Muted, DIM)),
-                _ if folded => dot(ui.ctx(), session.activity()),
-                _ => dot(ui.ctx(), said),
-            },
-            // A muted tab's mark has the edge to itself.
-            word: word.as_deref().filter(|_| muted != Some(true)),
-            tip: &tip,
+            caption: true,
+            selected: folded && shown,
+            mark: dot(ui.ctx(), session.activity()).filter(|_| folded),
             buttons: &[(Icon::Plus, "New tab"), (Icon::Close, "Close session")],
-            confirm: match asked {
-                Some(_) => Some(CLOSE_TAB),
-                None => (ask == Ask::Again).then_some(CLOSE),
-            },
+            confirm: (ask == Ask::Again).then_some(CLOSE),
             movable: true,
             label: &session.name,
             ..Default::default()
         };
         let (response, button) = item(ui, size, row);
-        if lone.is_some() || folded {
+        if folded {
             self.follow(id, shown, &response);
         }
         // A press on its name shows the session, as two there ask for a new
         // name. One anywhere else on the row folds its tabs away, or brings
         // them back.
         let aside = folds && {
-            let wide = ui.painter().layout_no_wrap(session.name.clone(), bold(SMALL), DIM);
+            let font = egui::FontId::proportional(SMALL);
+            let wide = ui.painter().layout_no_wrap(session.name.clone(), font, tone::dim());
             let left = response.rect.left() + 12.0;
             let name = left - 4.0..=(left + wide.size().x + 4.0).min(response.rect.right() - 12.0);
             response.interact_pointer_pos().is_some_and(|at| !name.contains(&at.x))
@@ -292,29 +255,21 @@ impl App {
         } else if !aside {
             self.picked(&response, &target, shown);
         }
-        let either = if asked.is_some() { Ask::Again } else { ask };
-        self.wait(ui, response.rect, &response, either);
+        self.wait(ui, response.rect, &response, ask);
         if response.drag_started_by(PointerButton::Primary) {
             DragAndDrop::set_payload(ui.ctx(), target.clone());
         }
         let labels = ["Move Up", "Move Down", "Close Session"];
         let at = |index: usize| sessions.get(index).map(|s| s.id.clone());
-        let asked_for = menu(&response, labels, muted, index, at, ask);
+        let asked_for = menu(&response, labels, None, index, at, ask);
         let asked_for = asked_for.filter(|_| !(aside && response.double_clicked()));
         match (button, asked_for) {
             (Some(0), _) => {
                 self.remembered.kept.folded.remove(&session.id);
                 self.open(server, Action::CreateTab(session.id.clone()));
             }
-            // The tab that asked, and not the session with it. Otherwise this
-            // ends every program in the session.
-            (Some(_), _) => self.shut(asked.cloned().unwrap_or(target), spared, true),
-            (None, Some(Choice::Edit(Edit::Close))) => self.shut(target, spared, true),
-            // Only a tab is muted.
-            (None, Some(Choice::Mute)) => {
-                if let Some((target, lone)) = tab.zip(lone) {
-                    self.choose(target, lone.name(), Choice::Mute);
-                }
+            (Some(_), _) | (None, Some(Choice::Edit(Edit::Close))) => {
+                self.shut(target, spared, true);
             }
             (None, Some(choice)) => self.choose(target, &session.name, choice),
             (None, None) => {}
@@ -356,16 +311,15 @@ impl App {
         let target = Target { server, session: session.id.clone(), tab: Some(tab.id.clone()) };
         let id = self.row(&target);
         let muted = self.remembered.kept.muted.contains(&tab.id);
-        // Along the top a tab has one line. Down the sidebar it says under its
-        // name what it does, or its terminal's title where it has another name.
-        let (said, under, word, tip) = match across {
-            true => {
-                let (said, word, tip) = speaks(tab);
-                (said, String::new(), word, tip)
-            }
+        // A tab has one line. Down the sidebar the pointer is told what it
+        // does, or its terminal's title where it has another name.
+        let (said, word, tip) = match across {
+            true => speaks(tab),
             false => {
                 let title = tab.top().map_or("", |pane| &pane.title);
-                self.lines(ui.ctx(), tab, tab.name(), title)
+                let (said, under, word, tip) = self.lines(ui.ctx(), tab, tab.name(), title);
+                let both = [under, tip].into_iter().filter(|line| !line.is_empty());
+                (said, word, both.collect::<Vec<_>>().join("\n"))
             }
         };
         // One that is muted says nothing in words.
@@ -379,7 +333,7 @@ impl App {
             true => {
                 let wide = |text: &str, size| {
                     let font = egui::FontId::proportional(size);
-                    ui.painter().layout_no_wrap(text.into(), font, DIM).size().x
+                    ui.painter().layout_no_wrap(text.into(), font, tone::dim()).size().x
                 };
                 let name = wide(tab.name(), BODY) + 70.0;
                 let both = word.as_deref().map(|word| name + wide(word, SMALL));
@@ -401,16 +355,13 @@ impl App {
             icon: Some(tab.program()),
             behind: &behind,
             selected,
-            mark: if muted { Some((Icon::Muted, DIM)) } else { dot(ui.ctx(), said) },
-            under: &under,
+            mark: if muted { Some((Icon::Muted, tone::dim())) } else { dot(ui.ctx(), said) },
             word: word.as_deref(),
             buttons: &[(Icon::Close, "Close tab")],
             confirm: (ask == Ask::Again).then_some(CLOSE),
             tip: &tip,
             movable: true,
             label: tab.name(),
-            // Down the sidebar it stands in from the session's name over it.
-            inset: if across { 0.0 } else { 10.0 },
             ..Default::default()
         };
         let (response, button) = item(ui, size, row);
