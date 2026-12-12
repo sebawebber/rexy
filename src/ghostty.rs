@@ -4,22 +4,22 @@
 //! its owner's. Without Ghostty's this one says none, and a pane then keeps the
 //! colours it has.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
     ffi::{CString, OsString},
     fs::{self, File},
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value, json};
@@ -34,14 +34,39 @@ pub type Theme = watch::Receiver<Option<Value>>;
 /// How long after something changes the configuration is read again: a save
 /// is several things done to a directory, and is read once they all are.
 const SETTLE: Duration = Duration::from_millis(200);
+/// The longest a burst of filesystem events may postpone a reload.
+const MAX_SETTLE: Duration = Duration::from_secs(2);
+/// Limits on how much a chain of `config-file` directives may read.
+const MAX_CONFIG_FILES: usize = 64;
+const MAX_INCLUDES: usize = 256;
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 fn var(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|value| !value.is_empty())
 }
 
+fn user_home() -> Option<PathBuf> {
+    var("HOME").map(PathBuf::from)
+}
+
+/// Read a regular file without blocking on FIFOs or special files, and without
+/// reading past `MAX_CONFIG_BYTES`.
+fn read_regular(path: &Path) -> Option<String> {
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX_CONFIG_BYTES).then_some(text)
+}
+
 /// Ghostty's configuration, and the directory that the user's are kept under.
 /// It is in `config.ghostty`, or `config` as it was first named, or both: Ghostty
-/// reads the old name first, so that what the new one says stands over it.
+/// reads the old name first, so that what the new one says stands over it, and
+/// follows every `config-file` they name.
 fn config() -> Option<(PathBuf, String)> {
     let home = home()?;
     let config = read_config(&home)?;
@@ -51,16 +76,170 @@ fn config() -> Option<(PathBuf, String)> {
 /// The directory the user's configuration is kept under.
 fn home() -> Option<PathBuf> {
     let home = var("XDG_CONFIG_HOME").map(PathBuf::from);
-    home.or_else(|| Some(PathBuf::from(var("HOME")?).join(".config")))
+    home.or_else(|| Some(user_home()?.join(".config")))
+}
+
+struct LoadedConfig {
+    text: String,
+    referenced: Vec<PathBuf>,
+}
+
+enum Include {
+    Reset,
+    Path { path: PathBuf, relative: bool },
+}
+
+fn unquote(value: &str) -> &str {
+    value.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')).unwrap_or(value)
+}
+
+fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if path == "~" {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(tail) = path.strip_prefix("~/") {
+        return home.map(|home| home.join(tail));
+    }
+    Some(PathBuf::from(path))
+}
+
+/// Every `config-file` directive in `text`, resolved against `base` and `user_home`.
+/// Optional `?` prefixes (outside or inside quotes) are stripped, and an empty
+/// value clears previously queued entries as Ghostty does.
+fn config_files<'a>(
+    text: &'a str,
+    base: &'a Path,
+    user_home: Option<&'a Path>,
+) -> impl Iterator<Item = Include> + 'a {
+    let lines = text.lines().filter(|line| !line.trim_start().starts_with('#'));
+    lines.filter_map(move |line| {
+        let (key, raw) = line.split_once('=')?;
+        if key.trim() != "config-file" {
+            return None;
+        }
+        let raw = raw.trim();
+        if raw.is_empty() || raw == "\"\"" {
+            return Some(Include::Reset);
+        }
+        let stripped = raw.strip_prefix('?').unwrap_or(raw);
+        let stripped = unquote(stripped);
+        let stripped = stripped.strip_prefix('?').unwrap_or(stripped);
+        if stripped.is_empty() {
+            return None;
+        }
+        let path = expand_tilde(stripped, user_home)?;
+        let relative = path.is_relative();
+        let resolved = if relative { base.join(path) } else { path };
+        Some(Include::Path { path: resolved, relative })
+    })
+}
+
+/// Queue the `config-file` directives from one file onto `includes`, honoring
+/// empty-value resets and the pending queue cap.
+fn queue_includes(
+    text: &str,
+    base: &Path,
+    user_home: Option<&Path>,
+    includes: &mut Vec<(PathBuf, bool)>,
+) {
+    for item in config_files(text, base, user_home) {
+        match item {
+            Include::Reset => includes.clear(),
+            Include::Path { path, relative } => {
+                if includes.len() < MAX_INCLUDES {
+                    includes.push((path, relative));
+                }
+            }
+        }
+    }
+}
+
+/// Load Ghostty's configuration under `home`, following `config-file` directives
+/// in Ghostty's order: both top-level files first, then queued includes by index.
+/// Relative includes resolve through symlinks; absolute and `~/` includes keep
+/// their written path, and deduplication follows those expanded paths as Ghostty does.
+fn load_config_with_home(home: &Path, user_home: Option<&Path>) -> Option<LoadedConfig> {
+    let mut sections: Vec<String> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut referenced: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut includes: Vec<(PathBuf, bool)> = Vec::new();
+
+    for file in ["ghostty/config", "ghostty/config.ghostty"] {
+        let path = home.join(file);
+        referenced.push(path.clone());
+        let Some(text) = read_regular(&path) else { continue };
+        if total_bytes.saturating_add(text.len()) > MAX_TOTAL_BYTES {
+            break;
+        }
+        total_bytes += text.len();
+        let base = path.parent().unwrap_or(home);
+        queue_includes(&text, base, user_home, &mut includes);
+        sections.push(text);
+    }
+
+    let mut index = 0;
+    while index < includes.len() && sections.len() < MAX_CONFIG_FILES {
+        let (path, relative) = includes[index].clone();
+        index += 1;
+        referenced.push(path.clone());
+        let expanded = if relative {
+            let Ok(canon) = fs::canonicalize(&path) else { continue };
+            canon
+        } else {
+            path.clone()
+        };
+        if !seen.insert(expanded.clone()) {
+            continue;
+        }
+        let Some(text) = read_regular(&expanded) else { continue };
+        if total_bytes.saturating_add(text.len()) > MAX_TOTAL_BYTES {
+            break;
+        }
+        total_bytes += text.len();
+        let base = expanded.parent().unwrap_or(home);
+        queue_includes(&text, base, user_home, &mut includes);
+        sections.push(text);
+    }
+
+    for (path, _) in includes.into_iter().skip(index) {
+        referenced.push(path);
+    }
+
+    (!sections.is_empty()).then(|| LoadedConfig { text: sections.join("\n"), referenced })
+}
+
+fn load_config(home: &Path) -> Option<LoadedConfig> {
+    let user = user_home();
+    load_config_with_home(home, user.as_deref())
 }
 
 /// The files of Ghostty's configuration under `home`, read as one, in the order
 /// Ghostty reads them. None, where there is neither.
 fn read_config(home: &Path) -> Option<String> {
-    let files = ["ghostty/config", "ghostty/config.ghostty"];
-    let files: Vec<_> =
-        files.iter().filter_map(|file| fs::read_to_string(home.join(file)).ok()).collect();
-    (!files.is_empty()).then(|| files.join("\n"))
+    load_config(home).map(|loaded| loaded.text)
+}
+
+/// Serializes theme reloads across the desktop appearance thread and the
+/// filesystem watcher so a stale read can never overwrite a newer theme.
+struct Publisher {
+    home: PathBuf,
+    sender: watch::Sender<Option<Value>>,
+    lock: Mutex<()>,
+}
+
+impl Publisher {
+    fn publish(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(now) = theme_in(&self.home) else { return };
+        self.sender.send_if_modified(|current| {
+            let changed = current.as_ref() != Some(&now);
+            if changed {
+                *current = Some(now);
+            }
+            changed
+        });
+    }
 }
 
 /// The theme Ghostty would use here, as it is now and as it comes to be.
@@ -71,18 +250,16 @@ pub fn theme(changed: impl Fn() + Send + 'static) -> Theme {
         appearance(changed);
         return watch::channel(None).1;
     };
-    let read = home.clone();
     let (sender, theme) = watch::channel(None);
+    let publisher = Arc::new(Publisher { home, sender, lock: Mutex::new(()) });
     appearance({
-        let sender = sender.clone();
+        let publisher = publisher.clone();
         move || {
-            if let Some(now) = theme_in(&read) {
-                sender.send_replace(Some(now));
-            }
+            publisher.publish();
             changed();
         }
     });
-    following(home, sender);
+    following(publisher);
     theme
 }
 
@@ -116,6 +293,8 @@ fn appearance(changed: impl Fn() + Send + 'static) {
             let Ok(bus) = zbus::Connection::session().await else { return };
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
+                .sender(PORTAL)
+                .path(PORTAL_PATH)
                 .interface(SETTINGS)
                 .member("SettingChanged")
                 .build();
@@ -123,15 +302,25 @@ fn appearance(changed: impl Fn() + Send + 'static) {
             let signals = zbus::MessageStream::for_match_rule(rule, &bus, None).await;
             let Ok(mut signals) = signals else { return };
             let asked = (APPEARANCE, SCHEME);
-            let reply =
-                bus.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "Read", &asked).await;
+            let reply = match bus
+                .call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "ReadOne", &asked)
+                .await
+            {
+                Ok(reply) => Ok(reply),
+                Err(_) => {
+                    bus.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "Read", &asked).await
+                }
+            };
+            let mut turned = false;
             if let Ok(reply) = reply
                 && let Ok(value) = reply.body().deserialize::<zbus::Variant<'_>>()
                 && let Some(light) = scheme(&value)
             {
-                LIGHT.store(light, Ordering::Relaxed);
+                turned = LIGHT.swap(light, Ordering::Relaxed) != light;
             }
-            let _ = first.send(());
+            if first.send(()).is_err() && turned {
+                changed();
+            }
             while let Some(Ok(signal)) = signals.next().await {
                 let body = signal.body();
                 let Ok((space, key, value)) = body.deserialize::<(&str, &str, zbus::Variant<'_>)>()
@@ -204,26 +393,40 @@ fn look_of(config: &str) -> Look {
 #[cfg(test)]
 fn follow(home: PathBuf) -> Theme {
     let (sender, theme) = watch::channel(None);
-    following(home, sender);
+    let publisher = Arc::new(Publisher { home, sender, lock: Mutex::new(()) });
+    following(publisher);
     theme
 }
 
-fn following(home: PathBuf, sender: watch::Sender<Option<Value>>) {
+/// Arm watches on every directory the configuration depends on, re-checking
+/// once watches are in place so a newly added include cannot slip between
+/// discovery and registration.
+fn arm(heard: &mut Heard, home: &Path) -> bool {
+    let mut prev = Vec::new();
+    for _ in 0..4 {
+        let dirs = kept(home);
+        let ok = heard.of(&dirs);
+        if dirs == prev {
+            return ok;
+        }
+        prev = dirs;
+    }
+    !heard.watches.is_empty()
+}
+
+fn following(publisher: Arc<Publisher>) {
     // Heard of before the first read, so that nothing changes unheard between.
-    let heard = Heard::new().filter(|heard| heard.of(&kept(&home)));
-    sender.send_replace(theme_in(&home));
+    let heard =
+        Heard::new().and_then(|mut heard| arm(&mut heard, &publisher.home).then_some(heard));
+    publisher.publish();
     let Some(mut heard) = heard else {
         return;
     };
     let watching = thread::Builder::new().name("ghostty-theme".into()).spawn(move || {
-        while heard.wait() && !sender.is_closed() {
-            thread::sleep(SETTLE);
-            // A directory made since, or one a link made since leads to.
-            heard.of(&kept(&home));
-            let Some(now) = theme_in(&home) else { continue };
-            if sender.borrow().as_ref() != Some(&now) {
-                sender.send_replace(Some(now));
-            }
+        while heard.wait() && !publisher.sender.is_closed() {
+            // A directory made since, swapped in, or one a link made since leads to.
+            arm(&mut heard, &publisher.home);
+            publisher.publish();
         }
     });
     if let Err(error) = watching {
@@ -232,63 +435,291 @@ fn following(home: PathBuf, sender: watch::Sender<Option<Value>>) {
 }
 
 /// The directories the configuration under `home` is kept in: Ghostty's own,
-/// that of the user's themes, and where either file of the configuration
-/// really is, if it is a link to one kept elsewhere. A theme kept anywhere
-/// else is read again when one of these changes.
+/// that of the user's themes, where any config or included `config-file` lives
+/// (and its real target if linked), plus the parent of an external include's
+/// directory so atomic directory swaps (such as `rm -rf dir && mv next dir`)
+/// wake the watcher and re-arm watches.
 fn kept(home: &Path) -> Vec<PathBuf> {
+    let user = user_home();
+    kept_with_home(home, user.as_deref())
+}
+
+/// Watch `parent` if it exists, or walk up to the nearest existing directory
+/// that is not too broad to watch.
+fn watch_parent_or_ancestor(
+    parent: &Path,
+    is_broad: &impl Fn(&Path) -> bool,
+    dirs: &mut BTreeSet<PathBuf>,
+) {
+    if parent.is_dir() {
+        dirs.insert(parent.to_path_buf());
+        return;
+    }
+    let mut ancestor = parent.parent();
+    while let Some(dir) = ancestor {
+        if is_broad(dir) {
+            break;
+        }
+        if dir.is_dir() {
+            dirs.insert(dir.to_path_buf());
+            break;
+        }
+        ancestor = dir.parent();
+    }
+}
+
+/// Watch the directory holding `path`'s symlink target, keeping that watch even
+/// while the symlink is temporarily dangling during a save.
+fn watch_target_dir(path: &Path, is_broad: &impl Fn(&Path) -> bool, dirs: &mut BTreeSet<PathBuf>) {
+    if let Ok(canon) = fs::canonicalize(path) {
+        if let Some(parent) = canon.parent() {
+            dirs.insert(parent.to_path_buf());
+        }
+        return;
+    }
+    // A symlink whose target was temporarily unlinked during a save cannot be
+    // canonicalized; resolve the link chain lexically so we keep watching the
+    // target directory until the file is recreated.
+    let mut cur = path.to_path_buf();
+    for _ in 0..16 {
+        let Ok(target) = fs::read_link(&cur) else { break };
+        cur = match cur.parent() {
+            Some(parent) if target.is_relative() => parent.join(target),
+            _ => target,
+        };
+    }
+    if cur != path
+        && let Some(parent) = cur.parent()
+    {
+        watch_parent_or_ancestor(parent, is_broad, dirs);
+    }
+}
+
+/// Collect the directories under `home` and `user_home` that affect Ghostty's
+/// active configuration and theme.
+fn kept_with_home(home: &Path, user_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = BTreeSet::new();
     let own = home.join("ghostty");
-    let files = [own.join("config"), own.join("config.ghostty")];
-    let real =
-        files.iter().filter_map(|file| fs::canonicalize(file).ok()?.parent().map(Path::to_owned));
-    [own.join("themes"), own].into_iter().chain(real).collect()
+    dirs.insert(own.join("themes"));
+    dirs.insert(own.clone());
+
+    let loaded = load_config_with_home(home, user_home);
+    let top = [own.join("config"), own.join("config.ghostty")];
+    let referenced = loaded.as_ref().map(|loaded| loaded.referenced.as_slice()).unwrap_or(&top);
+
+    let is_broad = |dir: &Path| {
+        dir == Path::new("/")
+            || dir == Path::new("/home")
+            || dir == Path::new("/tmp")
+            || dir == home
+            || user_home.is_some_and(|u| dir == u)
+    };
+
+    for path in referenced {
+        if let Some(parent) = path.parent() {
+            watch_parent_or_ancestor(parent, &is_broad, &mut dirs);
+            if parent.is_dir()
+                && !parent.starts_with(&own)
+                && let Some(grandparent) = parent.parent()
+                && !is_broad(grandparent)
+                && grandparent.is_dir()
+            {
+                dirs.insert(grandparent.to_path_buf());
+            }
+        }
+        watch_target_dir(path, &is_broad, &mut dirs);
+        let mut prefix = PathBuf::new();
+        for component in path.components() {
+            prefix.push(component);
+            if prefix == *path {
+                break;
+            }
+            if fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                if let Some(parent) = prefix.parent()
+                    && !is_broad(parent)
+                    && parent.is_dir()
+                {
+                    dirs.insert(parent.to_path_buf());
+                }
+                if let Ok(target) = fs::canonicalize(&prefix)
+                    && target.is_dir()
+                {
+                    dirs.insert(target);
+                }
+            }
+        }
+    }
+
+    if let Some(loaded) = &loaded {
+        for mode in [false, true] {
+            if let Some(name) = theme_name(&loaded.text, mode) {
+                let direct = Path::new(name).is_absolute().then(|| PathBuf::from(name));
+                for theme_path in theme_candidates(home, name) {
+                    let is_direct = direct.as_deref() == Some(theme_path.as_path());
+                    if is_direct || fs::symlink_metadata(&theme_path).is_ok() {
+                        if let Some(parent) = theme_path.parent() {
+                            watch_parent_or_ancestor(parent, &is_broad, &mut dirs);
+                            if is_direct
+                                && parent.is_dir()
+                                && !parent.starts_with(&own)
+                                && let Some(grandparent) = parent.parent()
+                                && !is_broad(grandparent)
+                                && grandparent.is_dir()
+                            {
+                                dirs.insert(grandparent.to_path_buf());
+                            }
+                        }
+                        watch_target_dir(&theme_path, &is_broad, &mut dirs);
+                    }
+                    if read_regular(&theme_path).is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    dirs.into_iter().collect()
 }
 
 /// What the kernel says of directories, as their files change (inotify).
-struct Heard(File);
+struct Heard {
+    fd: File,
+    watches: HashMap<PathBuf, libc::c_int>,
+}
 
 impl Heard {
     /// None, where the kernel will say nothing.
     fn new() -> Option<Self> {
-        let heard = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        (heard >= 0).then(|| Self(unsafe { File::from_raw_fd(heard) }))
+        let heard = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        (heard >= 0)
+            .then(|| Self { fd: unsafe { File::from_raw_fd(heard) }, watches: HashMap::new() })
     }
 
     /// Hear of every file written, made, moved or removed in these directories,
     /// those of them that there are: an editor saves a file by writing it where
-    /// it is, or by putting another in its place. Asking again of one already
-    /// heard of changes nothing. False where none of them can be heard of.
-    fn of(&self, dirs: &[PathBuf]) -> bool {
+    /// it is, or by putting another in its place. Watches for directories no
+    /// longer in `dirs` are removed. False where none of them can be heard of.
+    fn of(&mut self, dirs: &[PathBuf]) -> bool {
         let changes = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE;
-        let hear = |dir: &PathBuf| {
-            let Ok(dir) = CString::new(dir.as_os_str().as_bytes()) else { return false };
-            unsafe { libc::inotify_add_watch(self.0.as_raw_fd(), dir.as_ptr(), changes) >= 0 }
-        };
-        dirs.iter().filter(|dir| hear(dir)).count() > 0
+        let mut next = HashMap::new();
+        let mut active = HashSet::new();
+        for dir in dirs {
+            let Ok(cpath) = CString::new(dir.as_os_str().as_bytes()) else { continue };
+            let wd =
+                unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), cpath.as_ptr(), changes) };
+            if wd >= 0 {
+                next.insert(dir.clone(), wd);
+                active.insert(wd);
+            }
+        }
+        for wd in self.watches.values() {
+            if !active.contains(wd) {
+                unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), *wd) };
+            }
+        }
+        self.watches = next;
+        !self.watches.is_empty()
     }
 
-    /// Sleep until something has changed in one of them, or may have: a signal
-    /// wakes it too. False once no more can be heard.
-    fn wait(&mut self) -> bool {
-        match self.0.read(&mut [0; 4096]) {
-            Ok(read) => read > 0,
-            Err(error) => error.kind() == io::ErrorKind::Interrupted,
+    fn drain(&mut self) -> bool {
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.fd.read(&mut buf) {
+                Ok(0) => return false,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
         }
     }
+
+    /// Sleep until something has changed in one of the watched directories,
+    /// then debounce until `SETTLE` passes quietly (or `MAX_SETTLE` elapses) so
+    /// multi-step saves and directory swaps settle before reading.
+    fn wait(&mut self) -> bool {
+        let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        loop {
+            pfd.revents = 0;
+            let ready = unsafe { libc::poll(&mut pfd, 1, -1) };
+            if ready > 0 {
+                if pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                    return false;
+                }
+                break;
+            }
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        if !self.drain() {
+            return false;
+        }
+        let began = Instant::now();
+        let timeout = SETTLE.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
+        loop {
+            let remaining = MAX_SETTLE.saturating_sub(began.elapsed());
+            if remaining.is_zero() {
+                return true;
+            }
+            let wait_ms = (remaining.as_millis().min(timeout as u128)) as libc::c_int;
+            pfd.revents = 0;
+            let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+            if ready == 0 {
+                return true;
+            }
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return false;
+            }
+            if pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                return false;
+            }
+            if !self.drain() {
+                return false;
+            }
+        }
+    }
+}
+
+fn theme_name(config: &str, light: bool) -> Option<&str> {
+    // Of a theme for the light of day and one for the dark, the one the
+    // desktop is in.
+    let (_, name) = settings(config).filter(|(key, _)| *key == "theme").last()?;
+    let mut parts = name.split(',').map(str::trim);
+    let prefix = if light { "light:" } else { "dark:" };
+    let mine = parts.find_map(|part| part.strip_prefix(prefix));
+    let chosen = mine.map_or(name, str::trim);
+    (!chosen.is_empty()).then_some(chosen)
+}
+
+/// Candidate paths for a theme name: an absolute path directly, or a named file
+/// in Ghostty's user or shared themes directories (never the working directory).
+fn theme_candidates(home: &Path, name: &str) -> Vec<PathBuf> {
+    let shared = var("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    theme_candidates_in(home, name, &shared)
+}
+
+/// Candidate paths for `name` under `home` and the absolute directories of `shared`.
+fn theme_candidates_in(home: &Path, name: &str, shared: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let direct = Path::new(name).is_absolute().then(|| PathBuf::from(name));
+    let own = direct.into_iter().chain([home.join("ghostty/themes").join(name)]);
+    let came = env::split_paths(shared)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("ghostty/themes").join(name));
+    own.chain(came).collect()
 }
 
 /// The theme Ghostty's configuration under `home` comes to, as Rex's
 /// `set_theme` takes it.
 fn theme_in(home: &Path) -> Option<Value> {
     let config = read_config(home)?;
-    // A theme is a file of that name: the user's own, or one Ghostty came with.
-    let shared = var("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let shared: Vec<_> = env::split_paths(&shared).collect();
-    let named = |name: &str| {
-        let own = [PathBuf::from(name), home.join("ghostty/themes").join(name)];
-        let came = shared.iter().map(|dir| dir.join("ghostty/themes").join(name));
-        let mut files = own.into_iter().chain(came);
-        files.find_map(|file| fs::read_to_string(file).ok())
-    };
+    let named =
+        |name: &str| theme_candidates(home, name).into_iter().find_map(|file| read_regular(&file));
     read(&config, named, light())
 }
 
@@ -335,16 +766,7 @@ fn color(value: &str) -> Option<String> {
 /// `named` finds that, with those it sets itself in place of them. Nothing, if
 /// it comes to no colour at all.
 fn read(config: &str, named: impl Fn(&str) -> Option<String>, light: bool) -> Option<Value> {
-    // Of a theme for the light of day and one for the dark, the one the
-    // desktop is in.
-    let theme = settings(config).filter(|(key, _)| *key == "theme").last();
-    let theme = theme.map(|(_, name)| {
-        let mut parts = name.split(',').map(str::trim);
-        let prefix = if light { "light:" } else { "dark:" };
-        let mine = parts.find_map(|part| part.strip_prefix(prefix));
-        mine.map_or(name, str::trim)
-    });
-    let theme = theme.filter(|name| !name.is_empty()).and_then(named);
+    let theme = theme_name(config, light).and_then(named);
     let mut colors = Map::new();
     let mut palette = BTreeMap::new();
     for (key, value) in settings(theme.as_deref().unwrap_or_default()).chain(settings(config)) {
