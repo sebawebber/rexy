@@ -103,7 +103,12 @@ impl App {
         // What is behind it steps back: the keyboard is not there for now.
         let behind = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("behind a peek"));
         let veil = egui::Color32::from_black_alpha(96);
-        ctx.layer_painter(behind).rect_filled(within, CARD_RADIUS, veil);
+        let painter = ctx.layer_painter(behind);
+        if let Some(translucent) = self.translucent_cards {
+            translucent.dim(&painter, within, true, veil);
+        } else {
+            painter.rect_filled(within, CARD_RADIUS, veil);
+        }
         let area = egui::Area::new(egui::Id::unique("peek"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_CENTER)
