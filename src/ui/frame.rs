@@ -70,7 +70,8 @@ fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
     let version = version.version_declaration();
     unsafe {
         let program = gl.create_program()?;
-        let link = || {
+        let mut shaders = Vec::with_capacity(2);
+        let linked = (|| {
             for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)]
             {
                 let shader = gl.create_shader(kind)?;
@@ -85,7 +86,7 @@ fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
                     return Err(error);
                 }
                 gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
+                shaders.push(shader);
             }
             gl.link_program(program);
             if gl.get_program_link_status(program) {
@@ -93,8 +94,11 @@ fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
             } else {
                 Err(gl.get_program_info_log(program))
             }
-        };
-        let linked = link();
+        })();
+        for shader in shaders {
+            gl.detach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
         if linked.is_err() {
             gl.delete_program(program);
         }
@@ -106,6 +110,7 @@ fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
 pub(super) struct TranslucentCards {
     opacity: f32,
     program: glow::Program,
+    vao: glow::VertexArray,
     bounds: Option<glow::UniformLocation>,
     edge: Option<glow::UniformLocation>,
     ink: Option<glow::UniformLocation>,
@@ -115,9 +120,13 @@ fn card_color(color: Color32, opacity: f32) -> Color32 {
     color.gamma_multiply(opacity)
 }
 
+fn uses_translucent_cards(opacity: f32) -> bool {
+    (0.0..1.0).contains(&opacity)
+}
+
 impl TranslucentCards {
     pub fn new(gl: Option<&glow::Context>, opacity: f32) -> Option<Self> {
-        let gl = gl.filter(|_| (0.0..1.0).contains(&opacity))?;
+        let gl = gl.filter(|_| uses_translucent_cards(opacity))?;
         let program = match card_program(gl) {
             Ok(program) => program,
             Err(error) => {
@@ -126,9 +135,18 @@ impl TranslucentCards {
             }
         };
         unsafe {
+            let vao = match gl.create_vertex_array() {
+                Ok(vao) => vao,
+                Err(error) => {
+                    gl.delete_program(program);
+                    eprintln!("Could not initialize terminal transparency: {error}");
+                    return None;
+                }
+            };
             Some(Self {
                 opacity,
                 program,
+                vao,
                 bounds: gl.get_uniform_location(program, "bounds"),
                 edge: gl.get_uniform_location(program, "edge"),
                 ink: gl.get_uniform_location(program, "ink"),
@@ -137,7 +155,10 @@ impl TranslucentCards {
     }
 
     pub fn destroy(self, gl: &glow::Context) {
-        unsafe { gl.delete_program(self.program) };
+        unsafe {
+            gl.delete_vertex_array(self.vao);
+            gl.delete_program(self.program);
+        }
     }
 
     pub fn fill(self, painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -177,8 +198,8 @@ impl TranslucentCards {
                     half.x,
                     half.y,
                 );
+                gl.uniform_3_f32(self.edge.as_ref(), top, radius, 0.5);
                 if dim {
-                    gl.uniform_3_f32(self.edge.as_ref(), top, radius, -0.5);
                     gl.uniform_4_f32(self.ink.as_ref(), r, g, b, a);
                     gl.blend_func_separate(
                         glow::DST_ALPHA,
@@ -187,11 +208,11 @@ impl TranslucentCards {
                         glow::ONE,
                     );
                 } else {
-                    gl.uniform_3_f32(self.edge.as_ref(), top, radius, 0.5);
                     gl.uniform_4_f32(self.ink.as_ref(), 1.0, 1.0, 1.0, 1.0);
                     gl.blend_color(r, g, b, a);
                     gl.blend_func(glow::CONSTANT_COLOR, glow::ONE_MINUS_SRC_ALPHA);
                 }
+                gl.bind_vertex_array(Some(self.vao));
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
         });

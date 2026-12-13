@@ -104,3 +104,12 @@ fn terminal_card_uses_premultiplied_color_and_ghostty_alpha() {
     assert_eq!(card_color(color, 0.85).to_array(), [17, 34, 51, 217]);
     assert_eq!(card_color(color, 1.0), color);
 }
+
+#[test]
+fn translucent_cards_activate_for_opacity_from_zero_to_below_one() {
+    assert!(uses_translucent_cards(0.0));
+    assert!(uses_translucent_cards(0.85));
+    assert!(!uses_translucent_cards(1.0));
+    assert!(!uses_translucent_cards(f32::NAN));
+    assert!(!uses_translucent_cards(-0.1));
+}
