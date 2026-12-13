@@ -53,6 +53,9 @@ pub struct Kept {
     pub remote: bool,
     /// Whether the window draws its own buttons to close, maximize and minimize it.
     pub buttons: bool,
+    /// Whether the window rounds its own corners and draws its outer line,
+    /// rather than leaving that to the desktop.
+    pub frame: bool,
 }
 
 impl Kept {
@@ -72,6 +75,7 @@ impl Kept {
             folded: from_value(saved("folded")).unwrap_or_default(),
             remote: from_value(saved("remote")).unwrap_or(false),
             buttons: from_value(saved("buttons")).unwrap_or(true),
+            frame: from_value(saved("frame")).unwrap_or(true),
         }
     }
 
@@ -86,6 +90,7 @@ impl Kept {
             "folded": self.folded,
             "remote": self.remote,
             "buttons": self.buttons,
+            "frame": self.frame,
         })
     }
 
