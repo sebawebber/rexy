@@ -138,6 +138,7 @@ pub struct App {
     heard: HashMap<String, Heard>,
     /// Where the panes of the tab on show are on their way to.
     motion: motion::Motion,
+    translucent_cards: Option<frame::TranslucentCards>,
     /// The sidebar lists what is at work, in place of the sessions.
     activity: bool,
     /// Where the servers' connections send what their panes have to say, and what
@@ -225,6 +226,10 @@ impl App {
             title: String::new(),
             heard: HashMap::new(),
             motion: motion::Motion::default(),
+            translucent_cards: frame::TranslucentCards::new(
+                cc.gl.as_deref(),
+                crate::ghostty::look().opacity,
+            ),
             activity: false,
             herald,
             desktop,
@@ -463,7 +468,10 @@ impl eframe::App for App {
         self.relay();
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some((cards, gl)) = self.translucent_cards.take().zip(gl) {
+            cards.destroy(gl);
+        }
         if let Some(offers) = self.offers.take() {
             offers.stop();
         }
