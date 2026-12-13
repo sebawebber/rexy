@@ -108,7 +108,13 @@ impl App {
     ) {
         let frame = pane.frame.as_ref();
         let card = frame.map_or(tone::card(), |frame| rgb(frame.bg));
-        ui.painter().rect_filled(rect, CARD_RADIUS, card);
+        let float = tab.layer(pane);
+        let translucent = self.translucent_cards.filter(|_| float.is_none());
+        if let Some(translucent) = translucent {
+            translucent.fill(ui.painter(), rect, card);
+        } else {
+            ui.painter().rect_filled(rect, CARD_RADIUS, card);
+        }
         // One that has only begun to come in has room for nothing yet.
         if rect != rest && rect.width().min(rect.height()) < 48.0 {
             return;
@@ -138,8 +144,6 @@ impl App {
         // header, where no row over the panes has it, and so has a header.
         let lead = self.lead(view, tab).is_some_and(|lead| lead.id == pane.id);
         let headed = tab.headed(pane) || lead;
-        // The layer it floats in, unless it fills the tab for now.
-        let float = tab.layer(pane);
         if headed {
             terminal_rect.min.y += PANE_HEADER;
             // A click on it takes the keyboard to the pane, as one in its terminal
@@ -424,7 +428,11 @@ impl App {
             };
             if away > 0.0 {
                 let veil = rgb(frame.bg).gamma_multiply(away);
-                ui.painter().rect_filled(terminal_rect, corners, veil);
+                if let Some(translucent) = translucent {
+                    translucent.dim(ui.painter(), terminal_rect, !headed, veil);
+                } else {
+                    ui.painter().rect_filled(terminal_rect, corners, veil);
+                }
             }
             // Under a connection that stands, nothing else says what is wrong
             // with the one terminal: it is said over its last screen.

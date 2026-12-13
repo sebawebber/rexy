@@ -1,9 +1,15 @@
 //! The window's own frame, in place of the desktop's: its top row moves it, its
 //! edges size it, and three buttons in that row put it away, spread it over the
 //! screen and close it.
-use eframe::egui::{
-    self, Align, CursorIcon, Layout, PointerButton, Rect, ResizeDirection, Sense, Stroke,
-    StrokeKind, UiBuilder, Vec2, ViewportCommand,
+use std::sync::Arc;
+
+use eframe::{
+    egui::{
+        self, Align, Color32, CursorIcon, Layout, PointerButton, Rect, ResizeDirection, Sense,
+        Stroke, StrokeKind, UiBuilder, Vec2, ViewportCommand, emath::GuiRounding,
+    },
+    egui_glow::{CallbackFn, ShaderVersion},
+    glow::{self, HasContext as _},
 };
 
 use super::style::{CARD_RADIUS, GUTTER, Icon, round_button, tone};
@@ -33,8 +39,167 @@ fn corners(ctx: &egui::Context, framed: bool) -> f32 {
 /// The window's ground, which everything in it lies on.
 pub fn ground(ui: &egui::Ui, fill: egui::Color32, framed: bool) {
     let ctx = ui.ctx();
-    let fill = fill.gamma_multiply(crate::ghostty::look().opacity);
-    ui.painter().rect_filled(ctx.content_rect(), corners(ctx, framed), fill);
+    ui.painter().rect_filled(ctx.content_rect(), corners(ctx, framed), fill.to_opaque());
+}
+
+const VERTEX: &str = "
+void main() {
+    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    gl_Position = vec4(2.0 * corner - 1.0, 0.0, 1.0);
+}";
+
+const FRAGMENT: &str = "
+uniform vec4 bounds;
+uniform vec3 edge;
+uniform vec4 ink;
+out vec4 pixel;
+
+void main() {
+    vec2 offset = gl_FragCoord.xy - bounds.xy;
+    float radius = min(offset.y > 0.0 ? edge.x : edge.y, min(bounds.z, bounds.w));
+    vec2 q = abs(offset) - bounds.zw + radius;
+    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    pixel = ink * clamp(edge.z - distance, 0.0, 1.0);
+}";
+
+fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
+    let version = ShaderVersion::get(gl);
+    if !version.is_new_shader_interface() {
+        return Err("terminal transparency requires OpenGL 3.1 or OpenGL ES 3".into());
+    }
+    let version = version.version_declaration();
+    unsafe {
+        let program = gl.create_program()?;
+        let link = || {
+            for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)]
+            {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(
+                    shader,
+                    &format!("{version}#ifdef GL_ES\nprecision highp float;\n#endif\n{source}"),
+                );
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    let error = gl.get_shader_info_log(shader);
+                    gl.delete_shader(shader);
+                    return Err(error);
+                }
+                gl.attach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            gl.link_program(program);
+            if gl.get_program_link_status(program) {
+                Ok(program)
+            } else {
+                Err(gl.get_program_info_log(program))
+            }
+        };
+        let linked = link();
+        if linked.is_err() {
+            gl.delete_program(program);
+        }
+        linked
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TranslucentCards {
+    opacity: f32,
+    program: glow::Program,
+    bounds: Option<glow::UniformLocation>,
+    edge: Option<glow::UniformLocation>,
+    ink: Option<glow::UniformLocation>,
+}
+
+fn card_color(color: Color32, opacity: f32) -> Color32 {
+    color.gamma_multiply(opacity)
+}
+
+impl TranslucentCards {
+    pub fn new(gl: Option<&glow::Context>, opacity: f32) -> Option<Self> {
+        let gl = gl.filter(|_| (0.0..1.0).contains(&opacity))?;
+        let program = match card_program(gl) {
+            Ok(program) => program,
+            Err(error) => {
+                eprintln!("Could not initialize terminal transparency: {error}");
+                return None;
+            }
+        };
+        unsafe {
+            Some(Self {
+                opacity,
+                program,
+                bounds: gl.get_uniform_location(program, "bounds"),
+                edge: gl.get_uniform_location(program, "edge"),
+                ink: gl.get_uniform_location(program, "ink"),
+            })
+        }
+    }
+
+    pub fn destroy(self, gl: &glow::Context) {
+        unsafe { gl.delete_program(self.program) };
+    }
+
+    pub fn fill(self, painter: &egui::Painter, rect: Rect, color: Color32) {
+        self.paint(painter, rect, true, card_color(color, self.opacity), false);
+    }
+
+    pub fn dim(self, painter: &egui::Painter, rect: Rect, rounded_top: bool, veil: Color32) {
+        self.paint(painter, rect, rounded_top, veil, true);
+    }
+
+    fn paint(
+        self,
+        painter: &egui::Painter,
+        rect: Rect,
+        rounded_top: bool,
+        color: Color32,
+        dim: bool,
+    ) {
+        let scale = painter.pixels_per_point();
+        let rect = rect.round_to_pixels(scale);
+        if !rect.is_positive() {
+            return;
+        }
+        let callback = CallbackFn::new(move |info, painter| {
+            let gl = painter.gl();
+            let center = rect.center().to_vec2() * scale;
+            let half = rect.size() * (scale / 2.0);
+            let radius = f32::from(CARD_RADIUS) * scale;
+            let top = if rounded_top { radius } else { 0.0 };
+            let [r, g, b, a] = color.to_normalized_gamma_f32();
+            unsafe {
+                gl.use_program(Some(self.program));
+                gl.uniform_4_f32(
+                    self.bounds.as_ref(),
+                    center.x,
+                    info.screen_size_px[1] as f32 - center.y,
+                    half.x,
+                    half.y,
+                );
+                if dim {
+                    gl.uniform_3_f32(self.edge.as_ref(), top, radius, -0.5);
+                    gl.uniform_4_f32(self.ink.as_ref(), r, g, b, a);
+                    gl.blend_func_separate(
+                        glow::DST_ALPHA,
+                        glow::ONE_MINUS_SRC_ALPHA,
+                        glow::ZERO,
+                        glow::ONE,
+                    );
+                } else {
+                    gl.uniform_3_f32(self.edge.as_ref(), top, radius, 0.5);
+                    gl.uniform_4_f32(self.ink.as_ref(), 1.0, 1.0, 1.0, 1.0);
+                    gl.blend_color(r, g, b, a);
+                    gl.blend_func(glow::CONSTANT_COLOR, glow::ONE_MINUS_SRC_ALPHA);
+                }
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+        });
+        painter.add(egui::PaintCallback {
+            rect: rect.expand(1.0 / scale),
+            callback: Arc::new(callback),
+        });
+    }
 }
 
 /// A row of controls along the top of the window. Where none of them is under
