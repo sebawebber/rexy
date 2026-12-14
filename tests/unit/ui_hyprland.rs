@@ -40,8 +40,8 @@ fn before_mapping_use_global_options_then_follow_the_client() {
     let normal = [Corner { radius: 23.25, power: 3.1 }; 4];
     assert_eq!(global, Some(normal));
     assert_eq!(window(client(), true, 15, 3.1), normal);
-    assert!(refreshes("openwindow>>abc,1,dev.rexy.client,rexy"));
-    assert!(!refreshes("windowtitle>>abc"));
+    assert!(refreshes(b"openwindow>>abc,1,dev.rexy.client,rexy"));
+    assert!(!refreshes(b"windowtitle>>abc"));
 }
 
 #[test]
@@ -67,4 +67,32 @@ fn fullscreen_and_undecorated_windows_are_square() {
     assert_eq!(window(full, true, 15, 3.1), [Corner::SQUARE; 4]);
     assert_eq!(window(client(), false, 15, 3.1), [Corner::SQUARE; 4]);
     assert_eq!(window(client(), true, 0, 2.0), [Corner::SQUARE; 4]);
+}
+
+#[test]
+fn invalid_title_bytes_do_not_stop_corner_updates() {
+    let mut events = &b"windowtitle>>abc,\xff\nopenwindow>>abc,1,other,\xfe\nworkspace>>2\n"[..];
+    let mut buf = Vec::new();
+    assert!(!refreshes(read_event(&mut events, &mut buf).unwrap()));
+    assert!(refreshes(read_event(&mut events, &mut buf).unwrap()));
+    assert!(refreshes(read_event(&mut events, &mut buf).unwrap()));
+    assert!(read_event(&mut events, &mut buf).is_none());
+}
+
+#[test]
+fn boolean_fullscreen_and_optional_client_fields_preserve_corners() {
+    let mut entry = client();
+    entry["fullscreen"] = json!(true);
+    entry.as_object_mut().unwrap().remove("floating");
+    entry.as_object_mut().unwrap().remove("tags");
+    assert_eq!(window(entry.clone(), true, 15, 3.1), [Corner::SQUARE; 4]);
+    entry["fullscreen"] = json!(false);
+    let normal = [Corner { radius: 23.25, power: 3.1 }; 4];
+    assert_eq!(window(entry.clone(), true, 15, 3.1), normal);
+    entry["floating"] = Value::Null;
+    assert_eq!(window(entry.clone(), true, 15, 3.1), normal);
+    entry["floating"] = json!(true);
+    assert_eq!(window(entry.clone(), true, 15, 3.1), normal);
+    entry["tags"] = Value::Null;
+    assert_eq!(window(entry, true, 15, 3.1), normal);
 }
