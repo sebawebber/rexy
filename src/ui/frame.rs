@@ -155,11 +155,16 @@ void main() {
     float p = powers[corner];
     vec2 q = abs(offset) - bounds.zw + radius;
     float distance;
-    if (p == 2.0 || min(q.x, q.y) <= 0.0) {
+    if (radius <= 0.0 || p == 2.0 || min(q.x, q.y) <= 0.0) {
         distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    } else if (p == 1.0) {
+        distance = (q.x + q.y - radius) * 0.70710678;
     } else {
-        float norm = pow(pow(q.x, p) + pow(q.y, p), 1.0 / p);
-        vec2 gradient = pow(q / norm, vec2(p - 1.0));
+        float m = max(q.x, q.y);
+        vec2 u = q / m;
+        float s = pow(pow(u.x, p) + pow(u.y, p), 1.0 / p);
+        float norm = m * s;
+        vec2 gradient = pow(u / s, vec2(p - 1.0));
         distance = (norm - radius) / length(gradient);
     }
     pixel = ink * clamp(0.5 - distance, 0.0, 1.0);
