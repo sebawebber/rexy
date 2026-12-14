@@ -499,7 +499,8 @@ impl App {
         // Asked to close, it asks back from where its close button is, or would
         // be: it may have been asked with a key, and may have no header.
         if ask == Ask::Again {
-            let edge = rect.right_top() + egui::vec2(-4.0, 1.0 + PANE_HEADER / 2.0);
+            let mut edge = rect.right_top() + egui::vec2(-4.0, 1.0 + PANE_HEADER / 2.0);
+            edge.x -= corners[1].header_inset((PANE_HEADER - SMALL_BUTTON) / 2.0);
             close |= confirm(ui, edge, what, CLOSE).clicked();
         }
         // A last screen is there to be read. Nothing done to it is sent anywhere,

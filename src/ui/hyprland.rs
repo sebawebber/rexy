@@ -1,6 +1,6 @@
 use std::{
     env,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process, thread,
@@ -41,7 +41,8 @@ fn resolve(query: impl Fn(&str) -> Option<String>) -> Option<Corners> {
         let power = json("j/getoption decoration:rounding_power")?["float"].as_f64()?;
         return Some(rounded(rounding as f32, power as f32));
     };
-    if client["fullscreen"].as_i64()? != 0 {
+    let fullscreen = &client["fullscreen"];
+    if fullscreen.as_i64().is_some_and(|v| v != 0) || fullscreen.as_bool().unwrap_or(false) {
         return Some([Corner::SQUARE; 4]);
     }
     let address = client["address"].as_str()?;
@@ -53,8 +54,10 @@ fn resolve(query: impl Fn(&str) -> Option<String>) -> Option<Corners> {
         prop("rounding")?.trim().parse().ok()?,
         prop("rounding_power")?.trim().parse().ok()?,
     );
-    let square_top = if client["floating"].as_bool()? {
-        client["tags"].as_array()?.iter().any(|tag| tag == "omarchy-titlebar*")
+    let square_top = if client["floating"].as_bool().unwrap_or(false) {
+        client["tags"]
+            .as_array()
+            .is_some_and(|tags| tags.iter().any(|tag| tag == "omarchy-titlebar*"))
     } else {
         client["workspace"]["name"] == "special:qconsole"
     };
@@ -64,20 +67,31 @@ fn resolve(query: impl Fn(&str) -> Option<String>) -> Option<Corners> {
     Some(corners)
 }
 
-fn refreshes(line: &str) -> bool {
+fn read_event<'a>(events: &mut impl BufRead, line: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+    line.clear();
+    loop {
+        match events.read_until(b'\n', line) {
+            Ok(0) => return None,
+            Ok(_) => return Some(line),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+fn refreshes(line: &[u8]) -> bool {
+    let Some(end) = line.windows(2).position(|pair| pair == b">>") else { return false };
     matches!(
-        line.split_once(">>").map(|(event, _)| event),
-        Some(
-            "openwindow"
-                | "movewindow"
-                | "movewindowv2"
-                | "changefloatingmode"
-                | "fullscreen"
-                | "configreloaded"
-                | "activespecial"
-                | "workspace"
-                | "workspacev2"
-        )
+        &line[..end],
+        b"openwindow"
+            | b"movewindow"
+            | b"movewindowv2"
+            | b"changefloatingmode"
+            | b"fullscreen"
+            | b"configreloaded"
+            | b"activespecial"
+            | b"workspace"
+            | b"workspacev2"
     )
 }
 
@@ -109,11 +123,13 @@ pub(super) fn watch(repaint: impl Fn() + Send + 'static) -> watch::Receiver<Opti
         thread::sleep(Duration::from_millis(150));
         refresh();
         if let Ok(events) = events {
-            for line in BufReader::new(events).lines().map_while(Result::ok) {
+            let mut events = BufReader::new(events);
+            let mut buf = Vec::new();
+            while let Some(line) = read_event(&mut events, &mut buf) {
                 if sender.is_closed() {
                     break;
                 }
-                if refreshes(&line) {
+                if refreshes(line) {
                     refresh();
                 }
             }
