@@ -11,6 +11,7 @@ pub mod fonts;
 mod frame;
 mod heard;
 mod hosts;
+mod hyprland;
 mod input;
 mod keymap;
 mod keys;
@@ -138,6 +139,8 @@ pub struct App {
     heard: HashMap<String, Heard>,
     /// Where the panes of the tab on show are on their way to.
     motion: motion::Motion,
+    rounding: tokio::sync::watch::Receiver<Option<frame::Corners>>,
+    os_corners: Option<frame::Corners>,
     translucent_cards: Option<frame::TranslucentCards>,
     /// The sidebar lists what is at work, in place of the sessions.
     activity: bool,
@@ -226,6 +229,11 @@ impl App {
             title: String::new(),
             heard: HashMap::new(),
             motion: motion::Motion::default(),
+            rounding: hyprland::watch({
+                let ctx = cc.egui_ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            os_corners: None,
             translucent_cards: frame::TranslucentCards::new(
                 cc.gl.as_deref(),
                 crate::ghostty::look().opacity,
@@ -598,7 +606,8 @@ impl eframe::App for App {
         let shown = panes.iter().find_map(|p| p.frame.as_ref());
         let shown = shown.map(|frame| (rgb(frame.bg), frame.ansi.map(rgb)));
         let ground = style::theme(&ctx, shown);
-        frame::ground(root_ui, ground, self.remembered.kept.frame);
+        self.os_corners = *self.rounding.borrow();
+        frame::ground(root_ui, ground, self.remembered.kept.frame, self.os_corners);
         // With the sidebar, tabs are listed in it. Without, they run along the top
         // where there are several.
         let sidebar = self.remembered.kept.sidebar;
@@ -702,7 +711,7 @@ impl eframe::App for App {
         if sidebar {
             self.edge(root_ui);
         }
-        frame::edges(root_ui, self.remembered.kept.frame);
+        frame::edges(root_ui, self.remembered.kept.frame, self.os_corners);
         self.answer(&ctx, &views);
         self.questions(&ctx, &views);
         self.peeking(&ctx, &views, shown.inner);

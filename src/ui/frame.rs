@@ -14,6 +14,95 @@ use eframe::{
 
 use super::style::{CARD_RADIUS, GUTTER, Icon, round_button, tone};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Corner {
+    pub radius: f32,
+    pub power: f32,
+}
+
+pub(super) type Corners = [Corner; 4];
+
+impl Corner {
+    pub const SQUARE: Self = Self { radius: 0.0, power: 2.0 };
+
+    pub fn header_inset(self, depth: f32) -> f32 {
+        if self.radius <= f32::from(CARD_RADIUS) || depth >= self.radius {
+            return 0.0;
+        }
+        let y = 1.0 - depth / self.radius;
+        self.radius * (1.0 - (1.0 - y.powf(self.power)).powf(1.0 / self.power))
+    }
+}
+
+pub(super) fn card_corners(
+    rect: Rect,
+    window: Rect,
+    outer: Option<Corners>,
+    floating: bool,
+) -> Corners {
+    let default = Corner { radius: f32::from(CARD_RADIUS), power: 2.0 };
+    let Some(outer) = outer.filter(|_| !floating) else {
+        return [default; 4];
+    };
+    let near = |a: f32, b: f32| (a - b).abs() <= GUTTER + 1.0;
+    let left = near(rect.left(), window.left());
+    let right = near(rect.right(), window.right());
+    let top = near(rect.top(), window.top());
+    let bottom = near(rect.bottom(), window.bottom());
+    let touches = [left && top, right && top, left && bottom, right && bottom];
+    std::array::from_fn(|i| {
+        let Corner { radius, power } = outer[i];
+        if touches[i] && radius > 0.0 {
+            Corner { radius: (radius - GUTTER).max(0.0), power }
+        } else {
+            default
+        }
+    })
+}
+
+pub(super) fn card_shape(
+    rect: Rect,
+    corners: Corners,
+    fill: Color32,
+    stroke: Stroke,
+) -> egui::Shape {
+    if corners.iter().all(|c| c.power == 2.0 && c.radius == f32::from(c.radius as u8)) {
+        let [nw, ne, sw, se] = corners.map(|c| c.radius as u8);
+        let round = egui::CornerRadius { nw, ne, sw, se };
+        return egui::epaint::RectShape::new(rect, round, fill, stroke, StrokeKind::Inside).into();
+    }
+    let inset = stroke.width * 0.5;
+    let rect = rect.shrink(inset);
+    if !rect.is_positive() {
+        return egui::Shape::Noop;
+    }
+    let limit = rect.size().min_elem() * 0.5;
+    let [nw, ne, sw, se] = corners;
+    const STEPS: usize = 32;
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for (corner, tip, start, end) in [
+        (nw, rect.left_top(), Vec2::LEFT, Vec2::UP),
+        (ne, rect.right_top(), Vec2::UP, Vec2::RIGHT),
+        (se, rect.right_bottom(), Vec2::RIGHT, Vec2::DOWN),
+        (sw, rect.left_bottom(), Vec2::DOWN, Vec2::LEFT),
+    ] {
+        let radius = (corner.radius - inset).clamp(0.0, limit);
+        if radius == 0.0 {
+            points.push(tip);
+            continue;
+        }
+        let center = tip - (start + end) * radius;
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            let direction = start * (1.0 - t) + end * t;
+            let norm =
+                ((1.0 - t).powf(corner.power) + t.powf(corner.power)).powf(1.0 / corner.power);
+            points.push(center + direction * (radius / norm));
+        }
+    }
+    egui::Shape::convex_polygon(points, fill, stroke)
+}
+
 /// How near an edge of the window the pointer sizes it, and how near a corner.
 const EDGE: f32 = 5.0;
 const CORNER: f32 = 10.0;
@@ -37,9 +126,13 @@ fn corners(ctx: &egui::Context, framed: bool) -> f32 {
 }
 
 /// The window's ground, which everything in it lies on.
-pub fn ground(ui: &egui::Ui, fill: egui::Color32, framed: bool) {
+pub fn ground(ui: &egui::Ui, fill: egui::Color32, framed: bool, outer: Option<Corners>) {
     let ctx = ui.ctx();
-    ui.painter().rect_filled(ctx.content_rect(), corners(ctx, framed), fill.to_opaque());
+    ui.painter().rect_filled(
+        ctx.content_rect(),
+        corners(ctx, framed && outer.is_none()),
+        fill.to_opaque(),
+    );
 }
 
 const VERTEX: &str = "
@@ -50,16 +143,26 @@ void main() {
 
 const FRAGMENT: &str = "
 uniform vec4 bounds;
-uniform vec3 edge;
+uniform vec4 radii;
+uniform vec4 powers;
 uniform vec4 ink;
 out vec4 pixel;
 
 void main() {
     vec2 offset = gl_FragCoord.xy - bounds.xy;
-    float radius = min(offset.y > 0.0 ? edge.x : edge.y, min(bounds.z, bounds.w));
+    int corner = (offset.y > 0.0 ? 0 : 2) + (offset.x > 0.0 ? 1 : 0);
+    float radius = min(radii[corner], min(bounds.z, bounds.w));
+    float p = powers[corner];
     vec2 q = abs(offset) - bounds.zw + radius;
-    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-    pixel = ink * clamp(edge.z - distance, 0.0, 1.0);
+    float distance;
+    if (p == 2.0 || min(q.x, q.y) <= 0.0) {
+        distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    } else {
+        float norm = pow(pow(q.x, p) + pow(q.y, p), 1.0 / p);
+        vec2 gradient = pow(q / norm, vec2(p - 1.0));
+        distance = (norm - radius) / length(gradient);
+    }
+    pixel = ink * clamp(0.5 - distance, 0.0, 1.0);
 }";
 
 fn card_program(gl: &glow::Context) -> Result<glow::Program, String> {
@@ -112,7 +215,8 @@ pub(super) struct TranslucentCards {
     program: glow::Program,
     vao: glow::VertexArray,
     bounds: Option<glow::UniformLocation>,
-    edge: Option<glow::UniformLocation>,
+    radii: Option<glow::UniformLocation>,
+    powers: Option<glow::UniformLocation>,
     ink: Option<glow::UniformLocation>,
 }
 
@@ -148,7 +252,8 @@ impl TranslucentCards {
                 program,
                 vao,
                 bounds: gl.get_uniform_location(program, "bounds"),
-                edge: gl.get_uniform_location(program, "edge"),
+                radii: gl.get_uniform_location(program, "radii"),
+                powers: gl.get_uniform_location(program, "powers"),
                 ink: gl.get_uniform_location(program, "ink"),
             })
         }
@@ -161,19 +266,19 @@ impl TranslucentCards {
         }
     }
 
-    pub fn fill(self, painter: &egui::Painter, rect: Rect, color: Color32) {
-        self.paint(painter, rect, true, card_color(color, self.opacity), false);
+    pub fn fill(self, painter: &egui::Painter, rect: Rect, corners: Corners, color: Color32) {
+        self.paint(painter, rect, corners, card_color(color, self.opacity), false);
     }
 
-    pub fn dim(self, painter: &egui::Painter, rect: Rect, rounded_top: bool, veil: Color32) {
-        self.paint(painter, rect, rounded_top, veil, true);
+    pub fn dim(self, painter: &egui::Painter, rect: Rect, corners: Corners, veil: Color32) {
+        self.paint(painter, rect, corners, veil, true);
     }
 
     fn paint(
         self,
         painter: &egui::Painter,
         rect: Rect,
-        rounded_top: bool,
+        corners: Corners,
         color: Color32,
         dim: bool,
     ) {
@@ -186,8 +291,6 @@ impl TranslucentCards {
             let gl = painter.gl();
             let center = rect.center().to_vec2() * scale;
             let half = rect.size() * (scale / 2.0);
-            let radius = f32::from(CARD_RADIUS) * scale;
-            let top = if rounded_top { radius } else { 0.0 };
             let [r, g, b, a] = color.to_normalized_gamma_f32();
             unsafe {
                 gl.use_program(Some(self.program));
@@ -198,7 +301,8 @@ impl TranslucentCards {
                     half.x,
                     half.y,
                 );
-                gl.uniform_3_f32(self.edge.as_ref(), top, radius, 0.5);
+                gl.uniform_4_f32_slice(self.radii.as_ref(), &corners.map(|c| c.radius * scale));
+                gl.uniform_4_f32_slice(self.powers.as_ref(), &corners.map(|c| c.power));
                 if dim {
                     gl.uniform_4_f32(self.ink.as_ref(), r, g, b, a);
                     gl.blend_func_separate(
@@ -273,13 +377,13 @@ pub fn controls(ui: &mut egui::Ui) {
 /// to part it from what lies behind. A window that fills its screen has neither,
 /// and one whose frame is left to the desktop draws no line of its own.
 /// They are asked for last of all, to have the pointer before anything they lie over.
-pub fn edges(ui: &egui::Ui, framed: bool) {
+pub fn edges(ui: &egui::Ui, framed: bool, outer: Option<Corners>) {
     let ctx = ui.ctx();
     if spread(ctx) {
         return;
     }
     let window = ctx.content_rect();
-    if framed {
+    if framed && outer.is_none() {
         let line = Stroke::new(1.0, tone::edge_line());
         ui.painter().rect_stroke(window, corners(ctx, true), line, StrokeKind::Inside);
     }
