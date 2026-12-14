@@ -1,8 +1,8 @@
 //! One pane of the tab on show: its header, its terminal, and what the
 //! pointer does there.
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, DragAndDrop, FontId, Layout, Rect, Sense, Stroke,
-    StrokeKind, UiBuilder,
+    self, Align, Align2, Color32, DragAndDrop, FontId, Layout, Rect, Sense, Stroke, StrokeKind,
+    UiBuilder,
 };
 use serde_json::Value;
 
@@ -11,14 +11,14 @@ use super::{
     close::{Ask, CLOSE, asking, closer, doomed},
     commands::{CLEAR, COPY_ALL, TO_TAB, title},
     floats,
-    frame::{controls, held},
+    frame::{Corner, card_corners, card_shape, controls, held},
     heard::dot,
     pointer::{Pointer, Wheel},
     render::{Grid, rgb},
     rows::{Carried, Target},
     style::{
-        BODY, CARD_RADIUS, ICON, Icon, Item, SMALL, SMALL_BUTTON, TILE, badge, confirm, eased,
-        entry, faint_button, fitted, tone,
+        BODY, ICON, Icon, Item, SMALL, SMALL_BUTTON, TILE, badge, confirm, eased, entry,
+        faint_button, fitted, tone,
     },
 };
 use crate::{
@@ -109,11 +109,12 @@ impl App {
         let frame = pane.frame.as_ref();
         let card = frame.map_or(tone::card(), |frame| rgb(frame.bg));
         let float = tab.layer(pane);
+        let corners = card_corners(rect, ui.ctx().content_rect(), self.os_corners, float.is_some());
         let translucent = self.translucent_cards.filter(|_| float.is_none());
         if let Some(translucent) = translucent {
-            translucent.fill(ui.painter(), rect, card);
+            translucent.fill(ui.painter(), rect, corners, card);
         } else {
-            ui.painter().rect_filled(rect, CARD_RADIUS, card);
+            ui.painter().add(card_shape(rect, corners, card, Stroke::NONE));
         }
         // One that has only begun to come in has room for nothing yet.
         if rect != rest && rect.width().min(rect.height()) < 48.0 {
@@ -185,6 +186,10 @@ impl App {
             // Its buttons are always there, and faint: less so on the pane with
             // the keyboard, and under the pointer. One wide enough has those
             // that make another pane as well.
+            let mut bar = bar;
+            let depth = (PANE_HEADER - SMALL_BUTTON) / 2.0;
+            bar.min.x += corners[0].header_inset(depth);
+            bar.max.x -= corners[1].header_inset(depth);
             let makes = bar.width() >= MAKERS && !tab.zoomed;
             let (mut buttons, mut header) = buttons(ui, bar, if makes { 5 } else { 2 });
             let near = over || active;
@@ -227,12 +232,6 @@ impl App {
         }
         let state = self.panes.entry(pane.id.clone()).or_default();
         let within = room(rect, headed);
-        // What dims the terminal, where it is dimmed, keeps to the card's corners.
-        let below = CornerRadius { sw: CARD_RADIUS, se: CARD_RADIUS, ..CornerRadius::ZERO };
-        let corners = match headed {
-            true => below,
-            false => CornerRadius::same(CARD_RADIUS),
-        };
         // The pane's worker, which keeps its selection. A lost connection has none.
         let terminal = self.servers[self.current].client.terminal(&pane.id).ok();
         // The selected text it was asked for has come: for the clipboard, or
@@ -428,10 +427,14 @@ impl App {
             };
             if away > 0.0 {
                 let veil = rgb(frame.bg).gamma_multiply(away);
+                let mut dim = corners;
+                if headed {
+                    dim[..2].fill(Corner::SQUARE);
+                }
                 if let Some(translucent) = translucent {
-                    translucent.dim(ui.painter(), terminal_rect, !headed, veil);
+                    translucent.dim(ui.painter(), terminal_rect, dim, veil);
                 } else {
-                    ui.painter().rect_filled(terminal_rect, corners, veil);
+                    ui.painter().add(card_shape(terminal_rect, dim, veil, Stroke::NONE));
                 }
             }
             // Under a connection that stands, nothing else says what is wrong
@@ -458,7 +461,7 @@ impl App {
         let own = egui::Id::unique(("own", &pane.id));
         let own = eased(ui, own, active && tab.split());
         let line = Stroke::new(1.0, tone::border().lerp_to_gamma(tone::of(34), own));
-        ui.painter().rect_stroke(rect, CARD_RADIUS, line, StrokeKind::Inside);
+        ui.painter().add(card_shape(rect, corners, Color32::TRANSPARENT, line));
         if !tracking {
             asking(&response, 270.0, |ui| {
                 let entries = [

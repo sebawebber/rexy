@@ -6,10 +6,11 @@ use eframe::egui::{self, Align2, FontId, Rect, Sense, Vec2};
 use super::{
     App,
     agents::place,
+    frame::{card_corners, card_shape},
     pane::{PANE_HEADER, buttons, heading, hold, room},
     pointer::{Pointer, Wheel},
     render::{Grid, PaneView, rgb},
-    style::{BODY, CARD_RADIUS, Icon, small_button, tone},
+    style::{BODY, Icon, small_button, tone},
 };
 use crate::{model::View, terminal::Request};
 
@@ -104,10 +105,11 @@ impl App {
         let behind = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("behind a peek"));
         let veil = egui::Color32::from_black_alpha(96);
         let painter = ctx.layer_painter(behind);
+        let corners = card_corners(within, ctx.content_rect(), self.os_corners, false);
         if let Some(translucent) = self.translucent_cards {
-            translucent.dim(&painter, within, true, veil);
+            translucent.dim(&painter, within, corners, veil);
         } else {
-            painter.rect_filled(within, CARD_RADIUS, veil);
+            painter.add(card_shape(within, corners, veil, egui::Stroke::NONE));
         }
         let area = egui::Area::new(egui::Id::unique("peek"))
             .order(egui::Order::Foreground)
